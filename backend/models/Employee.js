@@ -1,204 +1,183 @@
-const mongoose = require('mongoose');
+const pool = require('../config/database');
 
-const employeeSchema = new mongoose.Schema({
-  employeeId: {
-    type: String,
-    unique: true,
-    required: true
-  },
-  personalInfo: {
-    firstName: {
-      type: String,
-      required: true
-    },
-    lastName: {
-      type: String,
-      required: true
-    },
-    dateOfBirth: Date,
-    gender: {
-      type: String,
-      enum: ['male', 'female', 'other']
-    },
-    maritalStatus: {
-      type: String,
-      enum: ['single', 'married', 'divorced', 'widowed']
-    },
-    nationality: String,
-    address: {
-      street: String,
-      city: String,
-      state: String,
-      country: String,
-      zipCode: String
-    },
-    phone: String,
-    emergencyContact: {
-      name: String,
-      relationship: String,
-      phone: String
-    }
-  },
-  employmentInfo: {
-    position: {
-      type: String,
-      required: true,
-      enum: ['salesman', 'driver', 'supervisor', 'cleaner', 'security', 'cashier', 'manager', 'accountant', 'admin', 'other']
-    },
-    department: {
-      type: String,
-      required: true
-    },
-    branch: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Branch',
-      required: true
-    },
-    joiningDate: {
-      type: Date,
-      required: true
-    },
-    employmentType: {
-      type: String,
-      enum: ['full-time', 'part-time', 'contract', 'intern'],
-      default: 'full-time'
-    },
-    workLocation: String,
-    manager: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Employee'
-    },
-    status: {
-      type: String,
-      enum: ['active', 'inactive', 'terminated', 'on-leave'],
-      default: 'active'
-    },
-    probationEndDate: Date,
-    contractEndDate: Date,
-    experienceYears: Number,
-    salaryLevel: {
-      type: String,
-      enum: ['junior', 'mid', 'senior', 'lead', 'manager']
-    },
-    overtimeRate: {
-      type: Number,
-      default: 1.5
-    },
-    workingHoursPerDay: {
-      type: Number,
-      default: 8
-    }
-  },
-  compensation: {
-    baseSalary: {
-      type: Number,
-      required: true
-    },
-    currency: {
-      type: String,
-      default: 'USD'
-    },
-    payFrequency: {
-      type: String,
-      enum: ['monthly', 'bi-weekly', 'weekly'],
-      default: 'monthly'
-    },
-    allowances: [{
-      name: String,
-      type: {
-        type: String,
-        enum: ['fixed', 'percentage']
-      },
-      amount: Number,
-      description: String
-    }],
-    deductions: [{
-      name: String,
-      type: {
-        type: String,
-        enum: ['fixed', 'percentage']
-      },
-      amount: Number,
-      description: String
-    }],
-    epfEmployeeContribution: {
-      type: Number,
-      default: 8
-    },
-    epfEmployerContribution: {
-      type: Number,
-      default: 12
-    },
-    etfContribution: {
-      type: Number,
-      default: 3
-    },
-    bankDetails: {
-      accountName: String,
-      accountNumber: String,
-      bankName: String,
-      branch: String,
-      ifscCode: String
-    }
-  },
-  documents: [{
-    name: String,
-    type: String,
-    url: String,
-    uploadedAt: {
-      type: Date,
-      default: Date.now
-    }
-  }],
-  leaveBalance: {
-    annual: { type: Number, default: 21 },
-    sick: { type: Number, default: 10 },
-    casual: { type: Number, default: 7 },
-    personal: { type: Number, default: 5 },
-    maternity: { type: Number, default: 90 },
-    paternity: { type: Number, default: 15 },
-    unpaid: { type: Number, default: 0 }
-  },
-  leaveHistory: [{
-    type: {
-      type: String,
-      enum: ['annual', 'sick', 'casual', 'personal', 'maternity', 'paternity', 'unpaid']
-    },
-    startDate: Date,
-    endDate: Date,
-    days: Number,
-    status: {
-      type: String,
-      enum: ['pending', 'approved', 'rejected', 'cancelled']
-    },
-    approvedBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User'
-    },
-    reason: String,
-    date: {
-      type: Date,
-      default: Date.now
-    }
-  }],
-  user: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User'
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now
-  },
-  updatedAt: {
-    type: Date,
-    default: Date.now
+class Employee {
+  static async create(employeeData) {
+    const {
+      employee_id, first_name, last_name, date_of_birth, gender, marital_status, nationality,
+      address_street, address_city, address_state, address_country, address_zip_code, phone,
+      emergency_contact_name, emergency_contact_relationship, emergency_contact_phone,
+      position, department, branch_id, joining_date, employment_type, work_location, manager_id,
+      status, probation_end_date, contract_end_date, experience_years, salary_level,
+      overtime_rate, working_hours_per_day, base_salary, currency, pay_frequency,
+      epf_employee_contribution, epf_employer_contribution, etf_contribution,
+      bank_account_name, bank_account_number, bank_name, bank_branch, bank_ifsc_code,
+      leave_balance_annual, leave_balance_sick, leave_balance_casual, leave_balance_personal,
+      leave_balance_maternity, leave_balance_paternity, leave_balance_unpaid, user_id
+    } = employeeData;
+
+    const [result] = await pool.query(
+      `INSERT INTO employees (
+        employee_id, first_name, last_name, date_of_birth, gender, marital_status, nationality,
+        address_street, address_city, address_state, address_country, address_zip_code, phone,
+        emergency_contact_name, emergency_contact_relationship, emergency_contact_phone,
+        position, department, branch_id, joining_date, employment_type, work_location, manager_id,
+        status, probation_end_date, contract_end_date, experience_years, salary_level,
+        overtime_rate, working_hours_per_day, base_salary, currency, pay_frequency,
+        epf_employee_contribution, epf_employer_contribution, etf_contribution,
+        bank_account_name, bank_account_number, bank_name, bank_branch, bank_ifsc_code,
+        leave_balance_annual, leave_balance_sick, leave_balance_casual, leave_balance_personal,
+        leave_balance_maternity, leave_balance_paternity, leave_balance_unpaid, user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        employee_id, first_name, last_name, date_of_birth, gender, marital_status, nationality,
+        address_street, address_city, address_state, address_country, address_zip_code, phone,
+        emergency_contact_name, emergency_contact_relationship, emergency_contact_phone,
+        position, department, branch_id, joining_date, employment_type, work_location, manager_id,
+        status || 'active', probation_end_date, contract_end_date, experience_years, salary_level,
+        overtime_rate || 1.5, working_hours_per_day || 8, base_salary, currency || 'LKR', pay_frequency || 'monthly',
+        epf_employee_contribution || 8, epf_employer_contribution || 12, etf_contribution || 3,
+        bank_account_name, bank_account_number, bank_name, bank_branch, bank_ifsc_code,
+        leave_balance_annual || 21, leave_balance_sick || 10, leave_balance_casual || 7, leave_balance_personal || 5,
+        leave_balance_maternity || 90, leave_balance_paternity || 15, leave_balance_unpaid || 0, user_id
+      ]
+    );
+
+    return this.findById(result.insertId);
   }
-}, {
-  timestamps: true
-});
 
-employeeSchema.virtual('fullName').get(function() {
-  return `${this.personalInfo.firstName} ${this.personalInfo.lastName}`;
-});
+  static async findById(id) {
+    const [rows] = await pool.query('SELECT * FROM employees WHERE id = ?', [id]);
+    return rows[0] || null;
+  }
 
-module.exports = mongoose.model('Employee', employeeSchema);
+  static async findByEmployeeId(employeeId) {
+    const [rows] = await pool.query('SELECT * FROM employees WHERE employee_id = ?', [employeeId]);
+    return rows[0] || null;
+  }
+
+  static async findAll(filters = {}) {
+    let query = 'SELECT * FROM employees WHERE 1=1';
+    const params = [];
+
+    if (filters.branch_id) {
+      query += ' AND branch_id = ?';
+      params.push(filters.branch_id);
+    }
+
+    if (filters.department) {
+      query += ' AND department = ?';
+      params.push(filters.department);
+    }
+
+    if (filters.position) {
+      query += ' AND position = ?';
+      params.push(filters.position);
+    }
+
+    if (filters.status) {
+      query += ' AND status = ?';
+      params.push(filters.status);
+    }
+
+    if (filters.employment_type) {
+      query += ' AND employment_type = ?';
+      params.push(filters.employment_type);
+    }
+
+    if (filters.manager_id) {
+      query += ' AND manager_id = ?';
+      params.push(filters.manager_id);
+    }
+
+    if (filters.user_id) {
+      query += ' AND user_id = ?';
+      params.push(filters.user_id);
+    }
+
+    query += ' ORDER BY created_at DESC';
+
+    if (filters.limit) {
+      query += ' LIMIT ?';
+      params.push(filters.limit);
+    }
+
+    if (filters.offset) {
+      query += ' OFFSET ?';
+      params.push(filters.offset);
+    }
+
+    const [rows] = await pool.query(query, params);
+    return rows;
+  }
+
+  static async update(id, updateData) {
+    const updates = [];
+    const params = [];
+
+    const allowedFields = [
+      'first_name', 'last_name', 'date_of_birth', 'gender', 'marital_status', 'nationality',
+      'address_street', 'address_city', 'address_state', 'address_country', 'address_zip_code', 'phone',
+      'emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_phone',
+      'position', 'department', 'branch_id', 'joining_date', 'employment_type', 'work_location', 'manager_id',
+      'status', 'probation_end_date', 'contract_end_date', 'experience_years', 'salary_level',
+      'overtime_rate', 'working_hours_per_day', 'base_salary', 'currency', 'pay_frequency',
+      'epf_employee_contribution', 'epf_employer_contribution', 'etf_contribution',
+      'bank_account_name', 'bank_account_number', 'bank_name', 'bank_branch', 'bank_ifsc_code',
+      'leave_balance_annual', 'leave_balance_sick', 'leave_balance_casual', 'leave_balance_personal',
+      'leave_balance_maternity', 'leave_balance_paternity', 'leave_balance_unpaid', 'user_id'
+    ];
+
+    allowedFields.forEach(field => {
+      if (updateData[field] !== undefined) {
+        updates.push(`${field} = ?`);
+        params.push(updateData[field]);
+      }
+    });
+
+    if (updates.length === 0) return null;
+
+    params.push(id);
+    await pool.query(`UPDATE employees SET ${updates.join(', ')} WHERE id = ?`, params);
+
+    return this.findById(id);
+  }
+
+  static async delete(id) {
+    const [result] = await pool.query('DELETE FROM employees WHERE id = ?', [id]);
+    return result.affectedRows > 0;
+  }
+
+  static async count(filters = {}) {
+    let query = 'SELECT COUNT(*) as count FROM employees WHERE 1=1';
+    const params = [];
+
+    if (filters.branch_id) {
+      query += ' AND branch_id = ?';
+      params.push(filters.branch_id);
+    }
+
+    if (filters.status) {
+      query += ' AND status = ?';
+      params.push(filters.status);
+    }
+
+    const [rows] = await pool.query(query, params);
+    return rows[0].count;
+  }
+
+  static async findByBranch(branchId) {
+    const [rows] = await pool.query('SELECT * FROM employees WHERE branch_id = ? AND status = "active"', [branchId]);
+    return rows;
+  }
+
+  static async findByManager(managerId) {
+    const [rows] = await pool.query('SELECT * FROM employees WHERE manager_id = ?', [managerId]);
+    return rows;
+  }
+
+  get fullName() {
+    return `${this.first_name} ${this.last_name}`;
+  }
+}
+
+module.exports = Employee;

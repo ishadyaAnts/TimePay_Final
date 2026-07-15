@@ -1,14 +1,20 @@
 const User = require('../models/User');
 const Employee = require('../models/Employee');
+const Branch = require('../models/Branch');
+const parseEmployeeInput = require('../utils/parseEmployeeInput');
+const { formatUser, VALID_ROLES } = require('../utils/formatUser');
+
+const buildUserResponse = async (userId) => {
+  const user = await User.findById(userId);
+  if (!user) return null;
+  return formatUser(user);
+};
 
 exports.getAllUsers = async (req, res) => {
   try {
-    const users = await User.find()
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .select('-password')
-      .sort({ createdAt: -1 });
-
-    res.json(users);
+    const users = await User.findAll();
+    const formattedUsers = await Promise.all(users.map((user) => formatUser(user)));
+    res.json({ success: true, data: formattedUsers });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -18,36 +24,51 @@ exports.createUser = async (req, res) => {
   try {
     const { email, password, role, employeeData } = req.body;
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findByEmail(email);
     if (existingUser) {
       return res.status(400).json({ error: 'Email already registered' });
     }
 
-    const employeeCount = await Employee.countDocuments();
+    if (role && !VALID_ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
+    }
+
+    let defaultBranch = await Branch.findByCode('HQ');
+    if (!defaultBranch) {
+      defaultBranch = await Branch.create({
+        name: 'Head Office',
+        code: 'HQ',
+        address_city: 'Colombo',
+        address_country: 'Sri Lanka',
+        is_active: true
+      });
+    }
+
+    const employeeCount = await Employee.count();
     const employeeId = `EMP${String(employeeCount + 1).padStart(5, '0')}`;
 
-    const employee = new Employee({
-      ...employeeData,
-      employeeId
+    const flatEmployeeData = parseEmployeeInput(employeeData || {});
+    const employee = await Employee.create({
+      ...flatEmployeeData,
+      employee_id: employeeId,
+      branch_id: flatEmployeeData.branch_id || defaultBranch.id,
+      joining_date: flatEmployeeData.joining_date || new Date().toISOString().split('T')[0],
+      employment_type: flatEmployeeData.employment_type || 'full-time',
+      status: flatEmployeeData.status || 'active',
+      currency: flatEmployeeData.currency || 'LKR',
+      pay_frequency: flatEmployeeData.pay_frequency || 'monthly'
     });
-    await employee.save();
 
-    const user = new User({
+    const user = await User.create({
       email,
       password,
       role: role || 'employee',
-      employee: employee._id
+      employee_id: employee.id
     });
-    await user.save();
 
-    employee.user = user._id;
-    await employee.save();
+    await Employee.update(employee.id, { user_id: user.id });
 
-    const newUser = await User.findById(user._id)
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .select('-password');
-
-    res.status(201).json(newUser);
+    res.status(201).json({ success: true, data: await buildUserResponse(user.id) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -63,27 +84,29 @@ exports.updateUser = async (req, res) => {
     }
 
     if (email && email !== user.email) {
-      const existingUser = await User.findOne({ email, _id: { $ne: req.params.id } });
-      if (existingUser) {
+      const existingUser = await User.findByEmail(email);
+      if (existingUser && existingUser.id !== parseInt(req.params.id, 10)) {
         return res.status(400).json({ error: 'Email already in use' });
       }
-      user.email = email;
     }
 
-    if (role) user.role = role;
-    if (isActive !== undefined) user.isActive = isActive;
-
-    await user.save();
-
-    if (employeeData && user.employee) {
-      await Employee.findByIdAndUpdate(user.employee, employeeData);
+    if (role && !VALID_ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
     }
 
-    const updatedUser = await User.findById(user._id)
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .select('-password');
+    const updateData = {};
+    if (email) updateData.email = email;
+    if (role) updateData.role = role;
+    if (isActive !== undefined) updateData.is_active = isActive;
 
-    res.json(updatedUser);
+    await User.update(req.params.id, updateData);
+
+    if (employeeData && user.employee_id) {
+      const flatEmployeeData = parseEmployeeInput(employeeData);
+      await Employee.update(user.employee_id, flatEmployeeData);
+    }
+
+    res.json({ success: true, data: await buildUserResponse(req.params.id) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -96,11 +119,15 @@ exports.deleteUser = async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.employee) {
-      await Employee.findByIdAndDelete(user.employee);
+    if (parseInt(req.params.id, 10) === req.user.userId) {
+      return res.status(400).json({ error: 'You cannot delete your own account' });
     }
 
-    await user.deleteOne();
+    if (user.employee_id) {
+      await Employee.delete(user.employee_id);
+    }
+
+    await User.delete(req.params.id);
 
     res.json({ message: 'User deleted successfully' });
   } catch (error) {
@@ -110,18 +137,18 @@ exports.deleteUser = async (req, res) => {
 
 exports.activateUser = async (req, res) => {
   try {
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { isActive: true },
-      { new: true }
-    ).populate('employee', 'personalInfo employmentInfo employeeId')
-     .select('-password');
-
+    const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json(user);
+    await User.update(req.params.id, { is_active: true });
+
+    if (user.employee_id) {
+      await Employee.update(user.employee_id, { status: 'active' });
+    }
+
+    res.json({ success: true, data: await buildUserResponse(req.params.id) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -129,18 +156,22 @@ exports.activateUser = async (req, res) => {
 
 exports.deactivateUser = async (req, res) => {
   try {
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { isActive: false },
-      { new: true }
-    ).populate('employee', 'personalInfo employmentInfo employeeId')
-     .select('-password');
+    if (parseInt(req.params.id, 10) === req.user.userId) {
+      return res.status(400).json({ error: 'You cannot deactivate your own account' });
+    }
 
+    const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json(user);
+    await User.update(req.params.id, { is_active: false });
+
+    if (user.employee_id) {
+      await Employee.update(user.employee_id, { status: 'inactive' });
+    }
+
+    res.json({ success: true, data: await buildUserResponse(req.params.id) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -150,22 +181,21 @@ exports.updateUserRole = async (req, res) => {
   try {
     const { role } = req.body;
 
-    if (!['admin', 'hr_manager', 'employee'].includes(role)) {
+    if (!VALID_ROLES.includes(role)) {
       return res.status(400).json({ error: 'Invalid role' });
     }
 
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { role },
-      { new: true }
-    ).populate('employee', 'personalInfo employmentInfo employeeId')
-     .select('-password');
+    if (parseInt(req.params.id, 10) === req.user.userId) {
+      return res.status(400).json({ error: 'You cannot change your own role' });
+    }
 
-    if (!user) {
+    const updatedUser = await User.update(req.params.id, { role });
+
+    if (!updatedUser) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json(user);
+    res.json({ success: true, data: await buildUserResponse(req.params.id) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

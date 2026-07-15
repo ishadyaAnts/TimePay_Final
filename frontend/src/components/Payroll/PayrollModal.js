@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from 'react-query';
 import { payrollAPI, employeeAPI } from '../../services/api';
 import Modal from '../UI/Modal';
@@ -6,15 +6,24 @@ import Button from '../UI/Button';
 import Input from '../UI/Input';
 import { toast } from 'react-toastify';
 
-const PayrollModal = ({ isOpen, onClose }) => {
+const PayrollModal = ({ isOpen, onClose, defaultMonth, defaultYear }) => {
   const queryClient = useQueryClient();
   const [formData, setFormData] = useState({
     employeeId: '',
-    month: new Date().getMonth() + 1,
-    year: new Date().getFullYear(),
-    bonus: 0,
-    deductions: []
+    month: defaultMonth || new Date().getMonth() + 1,
+    year: defaultYear || new Date().getFullYear(),
+    bonus: 0
   });
+
+  useEffect(() => {
+    if (isOpen) {
+      setFormData((prev) => ({
+        ...prev,
+        month: defaultMonth || prev.month,
+        year: defaultYear || prev.year
+      }));
+    }
+  }, [isOpen, defaultMonth, defaultYear]);
 
   const { data: employees } = useQuery(
     'employees',
@@ -22,18 +31,27 @@ const PayrollModal = ({ isOpen, onClose }) => {
     { enabled: isOpen }
   );
 
+  const employeeList = Array.isArray(employees) ? employees : (employees?.data || []);
+
   const generatePayrollMutation = useMutation(
-    (data) => payrollAPI.generate(data),
+    (data) => payrollAPI.generate({
+      ...data,
+      employeeId: parseInt(data.employeeId, 10),
+      month: parseInt(data.month, 10),
+      year: parseInt(data.year, 10)
+    }),
     {
-      onSuccess: () => {
+      onSuccess: (response) => {
         toast.success('Payroll generated successfully!');
+        if (response?.warning) {
+          toast.warn(response.warning, { autoClose: 8000 });
+        }
         onClose();
         setFormData({
           employeeId: '',
-          month: new Date().getMonth() + 1,
-          year: new Date().getFullYear(),
-          bonus: 0,
-          deductions: []
+          month: defaultMonth || new Date().getMonth() + 1,
+          year: defaultYear || new Date().getFullYear(),
+          bonus: 0
         });
         queryClient.invalidateQueries('allPayrolls');
       },
@@ -43,54 +61,63 @@ const PayrollModal = ({ isOpen, onClose }) => {
     }
   );
 
-  const bulkGeneratePayrollMutation = useMutation(
-    (data) => payrollAPI.bulkGenerate(data),
-    {
-      onSuccess: (response) => {
-        const successCount = response.data.results.filter(r => r.status === 'success').length;
-        toast.success(`Bulk payroll generated for ${successCount} employees!`);
-        onClose();
-        queryClient.invalidateQueries('allPayrolls');
-      },
-      onError: (error) => {
-        toast.error(error.response?.data?.error || 'Failed to generate bulk payroll');
-      }
-    }
-  );
-
   const handleSubmit = (e) => {
     e.preventDefault();
     generatePayrollMutation.mutate(formData);
   };
 
-  const handleBulkGenerate = () => {
-    bulkGeneratePayrollMutation.mutate({
-      month: formData.month,
-      year: formData.year
-    });
-  };
-
-  const selectedEmployee = employees?.data?.find(emp => emp._id === formData.employeeId);
+  const selectedEmployee = employeeList.find(
+    (emp) => String(emp.id) === String(formData.employeeId)
+  );
 
   return (
     <Modal
       isOpen={isOpen}
       onRequestClose={onClose}
-      title="Generate Payroll"
-      size="lg"
+      title="Generate Payroll — Single Employee"
+      size="md"
     >
-      <div className="space-y-6">
-        {/* Bulk Generation Option */}
-        <div className="bg-blue-50 p-4 rounded-lg">
-          <h3 className="text-lg font-semibold text-blue-900 mb-2">Bulk Generation</h3>
-          <p className="text-blue-700 text-sm mb-3">
-            Generate payroll for all active employees for the selected month/year
-          </p>
-          <div className="flex items-center space-x-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="form-label">Select Employee *</label>
+          <select
+            value={formData.employeeId}
+            onChange={(e) => setFormData({ ...formData, employeeId: e.target.value })}
+            className="form-input"
+            required
+          >
+            <option value="">Choose an employee...</option>
+            {employeeList.map((employee) => (
+              <option key={employee.id} value={employee.id}>
+                {employee.personalInfo?.firstName} {employee.personalInfo?.lastName} ({employee.employeeId})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {selectedEmployee && (
+          <div className="bg-gray-50 p-4 rounded-lg text-sm space-y-2">
+            <div>
+              <span className="text-gray-600">Position:</span>
+              <span className="ml-2 font-medium capitalize">{selectedEmployee.employmentInfo?.position}</span>
+            </div>
+            <div>
+              <span className="text-gray-600">Base Salary:</span>
+              <span className="ml-2 font-medium">
+                Rs. {Number(selectedEmployee.salaryInfo?.baseSalary || 0).toLocaleString()}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="form-label">Month *</label>
             <select
               value={formData.month}
-              onChange={(e) => setFormData({ ...formData, month: parseInt(e.target.value) })}
-              className="form-input w-32"
+              onChange={(e) => setFormData({ ...formData, month: parseInt(e.target.value, 10) })}
+              className="form-input"
+              required
             >
               {Array.from({ length: 12 }, (_, i) => (
                 <option key={i + 1} value={i + 1}>
@@ -98,10 +125,14 @@ const PayrollModal = ({ isOpen, onClose }) => {
                 </option>
               ))}
             </select>
+          </div>
+          <div>
+            <label className="form-label">Year *</label>
             <select
               value={formData.year}
-              onChange={(e) => setFormData({ ...formData, year: parseInt(e.target.value) })}
-              className="form-input w-24"
+              onChange={(e) => setFormData({ ...formData, year: parseInt(e.target.value, 10) })}
+              className="form-input"
+              required
             >
               {Array.from({ length: 5 }, (_, i) => (
                 <option key={i} value={new Date().getFullYear() - i}>
@@ -109,127 +140,32 @@ const PayrollModal = ({ isOpen, onClose }) => {
                 </option>
               ))}
             </select>
-            <Button
-              onClick={handleBulkGenerate}
-              loading={bulkGeneratePayrollMutation.isLoading}
-              variant="primary"
-            >
-              Generate for All
-            </Button>
           </div>
         </div>
 
-        <hr />
+        <Input
+          label="Bonus (Rs.)"
+          type="number"
+          min="0"
+          step="0.01"
+          value={formData.bonus}
+          onChange={(e) => setFormData({ ...formData, bonus: parseFloat(e.target.value) || 0 })}
+        />
 
-        {/* Individual Generation */}
-        <div>
-          <h3 className="text-lg font-semibold text-gray-900 mb-4">Individual Employee Payroll</h3>
-          
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="form-label">Select Employee</label>
-              <select
-                value={formData.employeeId}
-                onChange={(e) => setFormData({ ...formData, employeeId: e.target.value })}
-                className="form-input"
-                required
-              >
-                <option value="">Choose an employee...</option>
-                {employees?.data?.map((employee) => (
-                  <option key={employee._id} value={employee._id}>
-                    {employee.personalInfo.firstName} {employee.personalInfo.lastName} - {employee.employeeId}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {selectedEmployee && (
-              <div className="bg-gray-50 p-4 rounded-lg">
-                <h4 className="font-semibold text-gray-900 mb-2">Employee Details</h4>
-                <div className="grid grid-cols-2 gap-4 text-sm">
-                  <div>
-                    <span className="text-gray-600">Position:</span>
-                    <span className="ml-2 font-medium">{selectedEmployee.employmentInfo.position}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-600">Department:</span>
-                    <span className="ml-2 font-medium">{selectedEmployee.employmentInfo.department}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-600">Base Salary:</span>
-                    <span className="ml-2 font-medium">${selectedEmployee.compensation.baseSalary.toLocaleString()}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-600">Status:</span>
-                    <span className="ml-2 font-medium capitalize">{selectedEmployee.employmentInfo.status}</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="form-label">Month</label>
-                <select
-                  value={formData.month}
-                  onChange={(e) => setFormData({ ...formData, month: parseInt(e.target.value) })}
-                  className="form-input"
-                  required
-                >
-                  {Array.from({ length: 12 }, (_, i) => (
-                    <option key={i + 1} value={i + 1}>
-                      {new Date(0, i).toLocaleString('default', { month: 'long' })}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="form-label">Year</label>
-                <select
-                  value={formData.year}
-                  onChange={(e) => setFormData({ ...formData, year: parseInt(e.target.value) })}
-                  className="form-input"
-                  required
-                >
-                  {Array.from({ length: 5 }, (_, i) => (
-                    <option key={i} value={new Date().getFullYear() - i}>
-                      {new Date().getFullYear() - i}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <Input
-              label="Bonus Amount (Rs.)"
-              type="number"
-              min="0"
-              step="0.01"
-              value={formData.bonus}
-              onChange={(e) => setFormData({ ...formData, bonus: parseFloat(e.target.value) || 0 })}
-              placeholder="Enter bonus amount"
-            />
-
-            <div className="flex justify-end space-x-2 pt-4">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={onClose}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                loading={generatePayrollMutation.isLoading}
-                variant="primary"
-                disabled={!formData.employeeId}
-              >
-                Generate Payroll
-              </Button>
-            </div>
-          </form>
+        <div className="flex justify-end space-x-2 pt-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            loading={generatePayrollMutation.isLoading}
+            variant="primary"
+            disabled={!formData.employeeId}
+          >
+            Generate
+          </Button>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 };

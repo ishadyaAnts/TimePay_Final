@@ -1,31 +1,11 @@
-const nodemailer = require('nodemailer');
-
+// Simplified email stub for local development.
+// For production, replace this with a real nodemailer implementation.
 const sendEmail = async (options) => {
-  try {
-    const transporter = nodemailer.createTransporter({
-      host: process.env.EMAIL_HOST,
-      port: process.env.EMAIL_PORT,
-      secure: false,
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS
-      }
-    });
-
-    const mailOptions = {
-      from: process.env.EMAIL_USER,
-      to: options.to,
-      subject: options.subject,
-      text: options.text,
-      html: options.html
-    };
-
-    await transporter.sendMail(mailOptions);
-    console.log('Email sent successfully');
-  } catch (error) {
-    console.error('Email sending failed:', error);
-    throw error;
-  }
+  console.log('--- [EMAIL STUB] --- (No email sent in local dev)');
+  console.log(`  To:      ${options.to}`);
+  console.log(`  Subject: ${options.subject}`);
+  console.log(`  Body:    ${options.text || options.html}`);
+  console.log('--------------------');
 };
 
 module.exports = sendEmail;

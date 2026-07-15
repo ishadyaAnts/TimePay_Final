@@ -5,133 +5,75 @@ const Notification = require('../models/Notification');
 const Branch = require('../models/Branch');
 const PDFDocument = require('pdfkit');
 const moment = require('moment');
+const { buildPayrollData } = require('../utils/payrollCalculator');
+const { formatPayroll, formatPayrolls } = require('../utils/formatPayroll');
+
+const getMonthRange = (month, year) => ({
+  startDate: `${year}-${String(month).padStart(2, '0')}-01`,
+  endDate: moment(`${year}-${String(month).padStart(2, '0')}`, 'YYYY-MM').endOf('month').format('YYYY-MM-DD')
+});
+
+const createPayrollForEmployee = async (employee, month, year, bonus, generatedBy) => {
+  const existing = await Payroll.findAll({ employee_id: employee.id, month, year });
+  if (existing.length > 0) {
+    return { status: 'already_exists', employeeId: employee.employee_id };
+  }
+
+  const { startDate, endDate } = getMonthRange(month, year);
+  const attendance = await Attendance.findAll({
+    employee_id: employee.id,
+    start_date: startDate,
+    end_date: endDate
+  });
+
+  const payrollData = buildPayrollData(employee, attendance, month, year, bonus);
+  const unmarkedDays = payrollData.unmarked_days || 0;
+  delete payrollData.unmarked_days;
+  payrollData.generated_by = generatedBy;
+
+  const payroll = await Payroll.create(payrollData);
+
+  if (employee.id) {
+    await Notification.create({
+      recipient_id: employee.id,
+      type: 'payslip',
+      title: 'Payslip Generated',
+      message: `Your payslip for ${moment().month(month - 1).format('MMMM')} ${year} has been generated`,
+      related_model: 'Payroll',
+      related_id: payroll.id
+    });
+  }
+
+  return { status: 'success', employeeId: employee.employee_id, payroll, unmarkedDays };
+};
 
 exports.generatePayroll = async (req, res) => {
   try {
-    const { employeeId, month, year, bonus = 0, deductions = [], allowances = [] } = req.body;
+    const { employeeId, month, year, bonus = 0 } = req.body;
 
-    const employee = await Employee.findById(employeeId).populate('employmentInfo.branch');
+    const employee = await Employee.findById(employeeId);
     if (!employee) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 
-    const existingPayroll = await Payroll.findOne({
-      employee: employeeId,
-      month,
-      year
-    });
+    const result = await createPayrollForEmployee(employee, month, year, bonus, req.user.userId);
 
-    if (existingPayroll) {
+    if (result.status === 'already_exists') {
       return res.status(400).json({ error: 'Payroll already exists for this period' });
     }
 
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0);
-
-    // Get attendance data
-    const attendance = await Attendance.find({
-      employee: employeeId,
-      date: { $gte: startDate, $lte: endDate }
-    });
-
-    // Calculate work metrics
-    const workingDays = endDate.getDate();
-    const presentDays = attendance.filter(a => a.status === 'present').length;
-    const absentDays = attendance.filter(a => a.status === 'absent').length;
-    const leaveDays = attendance.filter(a => a.status === 'on-leave').length;
-    const holidays = attendance.filter(a => a.status === 'holiday').length;
-    const weekends = attendance.filter(a => a.status === 'weekend').length;
-    
-    // Calculate hours
-    const regularHours = attendance.reduce((sum, a) => sum + (a.regularHours || 0), 0);
-    const overtimeHours = attendance.reduce((sum, a) => sum + (a.overtimeHours || 0), 0);
-    
-    // Calculate overtime amount
-    const hourlyRate = employee.compensation.baseSalary / (workingDays * (employee.employmentInfo.workingHoursPerDay || 8));
-    const overtimeRate = hourlyRate * (employee.employmentInfo.overtimeRate || 1.5);
-    const overtimeAmount = overtimeHours * overtimeRate;
-
-    // Calculate late and early leave deductions
-    const lateMinutes = attendance.reduce((sum, a) => sum + (a.lateMinutes || 0), 0);
-    const earlyLeaveMinutes = attendance.reduce((sum, a) => sum + (a.earlyLeaveMinutes || 0), 0);
-    
-    const lateDeductionAmount = (lateMinutes / 60) * hourlyRate;
-    const earlyLeaveDeductionAmount = (earlyLeaveMinutes / 60) * hourlyRate;
-
-    // Prepare allowances and deductions
-    const finalAllowances = [
-      ...(employee.compensation.allowances || []),
-      ...allowances
-    ];
-
-    const finalDeductions = [
-      ...(employee.compensation.deductions || []),
-      ...deductions
-    ];
-
-    const payroll = new Payroll({
-      employee: employeeId,
-      branch: employee.employmentInfo.branch._id,
-      month,
-      year,
-      baseSalary: employee.compensation.baseSalary,
-      allowances: finalAllowances,
-      deductions: finalDeductions,
-      bonus,
-      overtime: {
-        hours: overtimeHours,
-        rate: employee.employmentInfo.overtimeRate || 1.5,
-        amount: overtimeAmount
-      },
-      epf: {
-        employeePercentage: employee.compensation.epfEmployeeContribution || 8,
-        employerPercentage: employee.compensation.epfEmployerContribution || 12
-      },
-      etf: {
-        percentage: employee.compensation.etfContribution || 3
-      },
-      workingDays,
-      presentDays,
-      absentDays,
-      leaveDays,
-      holidays,
-      weekends,
-      regularHours,
-      overtimeHours,
-      lateDeductions: {
-        minutes: lateMinutes,
-        amount: lateDeductionAmount
-      },
-      earlyLeaveDeductions: {
-        minutes: earlyLeaveMinutes,
-        amount: earlyLeaveDeductionAmount
-      },
-      generatedBy: req.user._id
-    });
-
-    await payroll.save();
-
-    await new Notification({
-      recipient: employee.user,
-      type: 'payslip',
-      title: 'Payslip Generated',
-      message: `Your payslip for ${moment().month(month - 1).format('MMMM')} ${year} has been generated`,
-      relatedTo: {
-        model: 'Payroll',
-        id: payroll._id
-      }
-    }).save();
+    const warning = result.unmarkedDays > 0
+      ? `${result.unmarkedDays} weekday(s) had no attendance record and were treated as absent`
+      : null;
 
     res.status(201).json({
       success: true,
-      data: payroll,
+      data: formatPayroll(result.payroll, employee),
+      warning,
       message: 'Payroll generated successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
@@ -139,526 +81,339 @@ exports.bulkGeneratePayroll = async (req, res) => {
   try {
     const { month, year, branchId } = req.body;
 
-    let query = { 'employmentInfo.status': 'active' };
-    if (branchId) {
-      query['employmentInfo.branch'] = branchId;
-    }
+    let filters = { status: 'active' };
+    if (branchId) filters.branch_id = branchId;
 
-    const employees = await Employee.find(query).populate('employmentInfo.branch');
+    const employees = await Employee.findAll(filters);
     const results = [];
+
+    const warnings = [];
 
     for (const employee of employees) {
       try {
-        const existingPayroll = await Payroll.findOne({
-          employee: employee._id,
-          month,
-          year
-        });
-
-        if (!existingPayroll) {
-          const startDate = new Date(year, month - 1, 1);
-          const endDate = new Date(year, month, 0);
-
-          const attendance = await Attendance.find({
-            employee: employee._id,
-            date: { $gte: startDate, $lte: endDate }
+        const result = await createPayrollForEmployee(employee, month, year, 0, req.user.userId);
+        results.push({ employee: employee.employee_id, status: result.status });
+        if (result.status === 'success' && result.unmarkedDays > 0) {
+          warnings.push({
+            employeeId: employee.employee_id,
+            name: `${employee.first_name || ''} ${employee.last_name || ''}`.trim(),
+            unmarkedDays: result.unmarkedDays
           });
-
-          const workingDays = endDate.getDate();
-          const presentDays = attendance.filter(a => a.status === 'present').length;
-          const absentDays = attendance.filter(a => a.status === 'absent').length;
-          const leaveDays = attendance.filter(a => a.status === 'on-leave').length;
-          const holidays = attendance.filter(a => a.status === 'holiday').length;
-          const weekends = attendance.filter(a => a.status === 'weekend').length;
-
-          const regularHours = attendance.reduce((sum, a) => sum + (a.regularHours || 0), 0);
-          const overtimeHours = attendance.reduce((sum, a) => sum + (a.overtimeHours || 0), 0);
-
-          const hourlyRate = employee.compensation.baseSalary / (workingDays * (employee.employmentInfo.workingHoursPerDay || 8));
-          const overtimeRate = hourlyRate * (employee.employmentInfo.overtimeRate || 1.5);
-          const overtimeAmount = overtimeHours * overtimeRate;
-
-          const payroll = new Payroll({
-            employee: employee._id,
-            branch: employee.employmentInfo.branch._id,
-            month,
-            year,
-            baseSalary: employee.compensation.baseSalary,
-            allowances: employee.compensation.allowances || [],
-            deductions: employee.compensation.deductions || [],
-            overtime: {
-              hours: overtimeHours,
-              rate: employee.employmentInfo.overtimeRate || 1.5,
-              amount: overtimeAmount
-            },
-            epf: {
-              employeePercentage: employee.compensation.epfEmployeeContribution || 8,
-              employerPercentage: employee.compensation.epfEmployerContribution || 12
-            },
-            etf: {
-              percentage: employee.compensation.etfContribution || 3
-            },
-            workingDays,
-            presentDays,
-            absentDays,
-            leaveDays,
-            holidays,
-            weekends,
-            regularHours,
-            overtimeHours,
-            generatedBy: req.user._id
-          });
-
-          await payroll.save();
-          results.push({ employee: employee.employeeId, status: 'success' });
-
-          await new Notification({
-            recipient: employee.user,
-            type: 'payslip',
-            title: 'Payslip Generated',
-            message: `Your payslip for ${moment().month(month - 1).format('MMMM')} ${year} has been generated`,
-            relatedTo: {
-              model: 'Payroll',
-              id: payroll._id
-            }
-          }).save();
-        } else {
-          results.push({ employee: employee.employeeId, status: 'already_exists' });
         }
       } catch (err) {
-        results.push({ employee: employee.employeeId, status: 'error', error: err.message });
+        results.push({ employee: employee.employee_id, status: 'error', error: err.message });
       }
     }
 
     res.json({
       success: true,
-      data: { results },
+      data: { results, warnings },
       message: 'Bulk payroll generation completed'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.getMyPayslips = async (req, res) => {
   try {
-    const employee = await Employee.findOne({ user: req.user._id });
+    const employees = await Employee.findAll({ user_id: req.user.userId });
+    const employee = employees[0];
     if (!employee) {
-      return res.status(404).json({ error: 'Employee not found' });
+      return res.json({ success: true, data: [] });
     }
 
-    const payrolls = await Payroll.find({ employee: employee._id })
-      .populate('branch', 'name')
-      .sort({ year: -1, month: -1 });
+    const payrolls = await Payroll.findAll({ employee_id: employee.id });
+    payrolls.sort((a, b) => b.year - a.year || b.month - a.month);
 
     res.json({
       success: true,
-      data: payrolls
+      data: await formatPayrolls(payrolls, { [employee.id]: employee })
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.getPayslip = async (req, res) => {
   try {
-    const payroll = await Payroll.findById(req.params.id)
-      .populate('employee')
-      .populate('branch', 'name')
-      .populate('approvedBy', 'personalInfo')
-      .populate('generatedBy', 'email');
-
+    const payroll = await Payroll.findById(req.params.id);
     if (!payroll) {
       return res.status(404).json({ error: 'Payslip not found' });
     }
 
-    const employee = await Employee.findOne({ user: req.user._id });
-    
-    if (req.user.role === 'employee' && 
-        payroll.employee._id.toString() !== employee._id.toString()) {
+    const employee = payroll.employee_id ? await Employee.findById(payroll.employee_id) : null;
+
+    const employees = await Employee.findAll({ user_id: req.user.userId });
+    const currentEmployee = employees[0];
+
+    if (req.user.role === 'employee' && payroll.employee_id !== currentEmployee?.id) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
     res.json({
       success: true,
-      data: payroll
+      data: formatPayroll(payroll, employee)
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.getAllPayrolls = async (req, res) => {
   try {
     const { month, year, department, status, branchId } = req.query;
-    
-    let query = {};
-    
-    if (month) query.month = parseInt(month);
-    if (year) query.year = parseInt(year);
-    if (status) query.paymentStatus = status;
-    if (branchId) query.branch = branchId;
 
-    const payrolls = await Payroll.find(query)
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .populate('branch', 'name')
-      .sort({ year: -1, month: -1 });
+    let filters = {};
+    if (month) filters.month = parseInt(month, 10);
+    if (year) filters.year = parseInt(year, 10);
+    if (status) filters.payment_status = status;
+    if (branchId) filters.branch_id = branchId;
+
+    const payrolls = await Payroll.findAll(filters);
+    const employeeMap = {};
+
+    for (const payroll of payrolls) {
+      if (payroll.employee_id && !employeeMap[payroll.employee_id]) {
+        employeeMap[payroll.employee_id] = await Employee.findById(payroll.employee_id);
+      }
+    }
 
     let filteredPayrolls = payrolls;
-    
     if (department) {
-      filteredPayrolls = payrolls.filter(p => 
-        p.employee?.employmentInfo?.department === department
-      );
+      filteredPayrolls = payrolls.filter((p) => employeeMap[p.employee_id]?.department === department);
     }
+
+    filteredPayrolls.sort((a, b) => b.year - a.year || b.month - a.month);
 
     res.json({
       success: true,
-      data: filteredPayrolls
+      data: await formatPayrolls(filteredPayrolls, employeeMap)
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.updatePayroll = async (req, res) => {
   try {
-    const payroll = await Payroll.findByIdAndUpdate(
-      req.params.id,
-      { ...req.body, updatedAt: new Date() },
-      { new: true, runValidators: true }
-    );
-
+    const payroll = await Payroll.update(req.params.id, req.body);
     if (!payroll) {
       return res.status(404).json({ error: 'Payroll not found' });
     }
-
+    const employee = await Employee.findById(payroll.employee_id);
     res.json({
       success: true,
-      data: payroll,
+      data: formatPayroll(payroll, employee),
       message: 'Payroll updated successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.approvePayroll = async (req, res) => {
   try {
     const payroll = await Payroll.findById(req.params.id);
-
     if (!payroll) {
       return res.status(404).json({ error: 'Payroll not found' });
     }
 
-    payroll.paymentStatus = 'approved';
-    payroll.approvedBy = req.user._id;
-    payroll.paymentMethod = req.body.paymentMethod || 'bank_transfer';
-    
-    await payroll.save();
+    const updatedPayroll = await Payroll.update(req.params.id, {
+      payment_status: 'approved',
+      approved_by: req.user.userId,
+      payment_method: req.body.paymentMethod || 'bank_transfer'
+    });
 
+    const employee = await Employee.findById(updatedPayroll.employee_id);
     res.json({
       success: true,
-      data: payroll,
+      data: formatPayroll(updatedPayroll, employee),
       message: 'Payroll approved successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.payPayroll = async (req, res) => {
   try {
     const payroll = await Payroll.findById(req.params.id);
-
     if (!payroll) {
       return res.status(404).json({ error: 'Payroll not found' });
     }
 
-    if (payroll.paymentStatus !== 'approved') {
+    if (payroll.payment_status !== 'approved') {
       return res.status(400).json({ error: 'Payroll must be approved before payment' });
     }
 
-    payroll.paymentStatus = 'paid';
-    payroll.paymentDate = new Date();
-    payroll.paymentReference = req.body.paymentReference;
-    
-    await payroll.save();
+    const updatedPayroll = await Payroll.update(req.params.id, {
+      payment_status: 'paid',
+      payment_date: new Date(),
+      payment_reference: req.body.paymentReference
+    });
 
+    const employee = await Employee.findById(updatedPayroll.employee_id);
     res.json({
       success: true,
-      data: payroll,
+      data: formatPayroll(updatedPayroll, employee),
       message: 'Payment recorded successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.getEmployeePayrolls = async (req, res) => {
   try {
-    const payrolls = await Payroll.find({ employee: req.params.employeeId })
-      .populate('branch', 'name')
-      .sort({ year: -1, month: -1 });
+    const payrolls = await Payroll.findAll({ employee_id: req.params.employeeId });
+    const employee = await Employee.findById(req.params.employeeId);
+    payrolls.sort((a, b) => b.year - a.year || b.month - a.month);
 
     res.json({
       success: true,
-      data: payrolls
+      data: await formatPayrolls(payrolls, { [employee?.id]: employee })
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.downloadPayslip = async (req, res) => {
   try {
-    const payroll = await Payroll.findById(req.params.id)
-      .populate('employee')
-      .populate('branch', 'name address')
-      .populate('approvedBy', 'personalInfo')
-      .populate('generatedBy', 'email');
-
+    const payroll = await Payroll.findById(req.params.id);
     if (!payroll) {
       return res.status(404).json({ error: 'Payslip not found' });
     }
 
+    const employee = payroll.employee_id ? await Employee.findById(payroll.employee_id) : null;
+    const branch = payroll.branch_id ? await Branch.findById(payroll.branch_id) : null;
+
     const doc = new PDFDocument({ margin: 50 });
-    const filename = `payslip_${payroll.employee.employeeId}_${payroll.month}_${payroll.year}.pdf`;
-    
+    const filename = `payslip_${employee?.employee_id || payroll.id}_${payroll.month}_${payroll.year}.pdf`;
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    
     doc.pipe(res);
 
-    // Header
     doc.fontSize(20).text('PRASANGA SHOPPING CENTER', { align: 'center' });
     doc.fontSize(16).text('TimePay - Payment Management System', { align: 'center' });
     doc.fontSize(12).text('SALARY SLIP', { align: 'center', underline: true });
     doc.moveDown(2);
-    
-    // Employee Information
+
     doc.fontSize(12);
     const leftColumn = 50;
     const rightColumn = 300;
-    
+
     doc.text('Employee Information:', leftColumn);
     doc.moveDown(0.5);
-    doc.text(`Name: ${payroll.employee.personalInfo.firstName} ${payroll.employee.personalInfo.lastName}`, leftColumn);
-    doc.text(`Employee ID: ${payroll.employee.employeeId}`, leftColumn);
-    doc.text(`Position: ${payroll.employee.employmentInfo.position}`, leftColumn);
-    doc.text(`Department: ${payroll.employee.employmentInfo.department}`, leftColumn);
-    doc.text(`Branch: ${payroll.branch?.name || 'N/A'}`, leftColumn);
-    
-    // Payroll Period
+    doc.text(`Name: ${employee?.first_name || ''} ${employee?.last_name || ''}`, leftColumn);
+    doc.text(`Employee ID: ${employee?.employee_id || 'N/A'}`, leftColumn);
+    doc.text(`Position: ${employee?.position || 'N/A'}`, leftColumn);
+    doc.text(`Department: ${employee?.department || 'N/A'}`, leftColumn);
+    doc.text(`Branch: ${branch?.name || 'N/A'}`, leftColumn);
+
     doc.text(`Pay Period: ${moment().month(payroll.month - 1).format('MMMM')} ${payroll.year}`, rightColumn);
-    doc.text(`Generated: ${moment(payroll.createdAt).format('DD/MM/YYYY')}`, rightColumn);
-    doc.text(`Status: ${payroll.paymentStatus.toUpperCase()}`, rightColumn);
-    
+    doc.text(`Generated: ${moment(payroll.created_at).format('DD/MM/YYYY')}`, rightColumn);
+    doc.text(`Status: ${(payroll.payment_status || 'draft').toUpperCase()}`, rightColumn);
+
     doc.moveDown(2);
-    
-    // Earnings Section
     doc.fontSize(14).text('EARNINGS', leftColumn, doc.y, { underline: true });
     doc.moveDown(0.5);
     doc.fontSize(10);
-    
+
     let yPos = doc.y;
-    const earnings = [
-      { label: 'Basic Salary', amount: payroll.baseSalary }
-    ];
-    
-    // Add allowances
-    payroll.allowances.forEach(allowance => {
+    const earnings = [{ label: 'Basic Salary (contract)', amount: Number(payroll.base_salary || 0) }];
+    if (Number(payroll.bonus) > 0) earnings.push({ label: 'Bonus', amount: Number(payroll.bonus) });
+    if (Number(payroll.overtime_amount) > 0) {
       earnings.push({
-        label: allowance.name,
-        amount: allowance.calculatedAmount || allowance.amount
-      });
-    });
-    
-    if (payroll.bonus > 0) {
-      earnings.push({ label: 'Bonus', amount: payroll.bonus });
-    }
-    
-    if (payroll.overtime.amount > 0) {
-      earnings.push({ 
-        label: `Overtime (${payroll.overtime.hours} hrs @ ${payroll.overtime.rate}x)`, 
-        amount: payroll.overtime.amount 
+        label: `Overtime (${payroll.overtime_hours} hrs)`,
+        amount: Number(payroll.overtime_amount)
       });
     }
-    
-    earnings.forEach(item => {
+
+    earnings.forEach((item) => {
       doc.text(item.label, leftColumn, yPos);
       doc.text(`Rs. ${item.amount.toFixed(2)}`, rightColumn, yPos, { align: 'right' });
       yPos += 15;
     });
-    
+
     doc.text('Gross Salary:', leftColumn, yPos, { underline: true });
-    doc.text(`Rs. ${payroll.grossSalary.toFixed(2)}`, rightColumn, yPos, { align: 'right', underline: true });
-    
+    doc.text(`Rs. ${Number(payroll.gross_salary || 0).toFixed(2)}`, rightColumn, yPos, { align: 'right', underline: true });
+
     doc.moveDown(2);
-    
-    // Deductions Section
     doc.fontSize(14).text('DEDUCTIONS', leftColumn, doc.y, { underline: true });
     doc.moveDown(0.5);
     doc.fontSize(10);
-    
+
     yPos = doc.y;
     const deductions = [
-      { label: `EPF Employee Contribution (${payroll.epf.employeePercentage}%)`, amount: payroll.epf.employeeContribution }
+      {
+        label: `EPF Employee (${payroll.epf_employee_percentage}%)`,
+        amount: Number(payroll.epf_employee_contribution || 0)
+      }
     ];
-    
-    // Add other deductions
-    payroll.deductions.forEach(deduction => {
-      deductions.push({
-        label: deduction.name,
-        amount: deduction.calculatedAmount || deduction.amount
-      });
-    });
-    
-    if (payroll.lateDeductions.amount > 0) {
-      deductions.push({
-        label: `Late Deduction (${payroll.lateDeductions.minutes} mins)`,
-        amount: payroll.lateDeductions.amount
-      });
+    if (Number(payroll.leave_deduction_amount) > 0) {
+      deductions.push({ label: 'Absent Day Deduction', amount: Number(payroll.leave_deduction_amount) });
     }
-    
-    if (payroll.earlyLeaveDeductions.amount > 0) {
-      deductions.push({
-        label: `Early Leave Deduction (${payroll.earlyLeaveDeductions.minutes} mins)`,
-        amount: payroll.earlyLeaveDeductions.amount
-      });
+    if (Number(payroll.late_deduction_amount) > 0) {
+      deductions.push({ label: 'Late Deduction', amount: Number(payroll.late_deduction_amount) });
     }
-    
-    if (payroll.tax > 0) {
-      deductions.push({ label: 'Income Tax', amount: payroll.tax });
+    if (Number(payroll.early_leave_deduction_amount) > 0) {
+      deductions.push({ label: 'Early Leave Deduction', amount: Number(payroll.early_leave_deduction_amount) });
     }
-    
-    deductions.forEach(item => {
+
+    deductions.forEach((item) => {
       doc.text(item.label, leftColumn, yPos);
       doc.text(`Rs. ${item.amount.toFixed(2)}`, rightColumn, yPos, { align: 'right' });
       yPos += 15;
     });
-    
+
     doc.text('Total Deductions:', leftColumn, yPos, { underline: true });
-    doc.text(`Rs. ${payroll.totalDeductions.toFixed(2)}`, rightColumn, yPos, { align: 'right', underline: true });
-    
+    doc.text(`Rs. ${Number(payroll.total_deductions || 0).toFixed(2)}`, rightColumn, yPos, { align: 'right', underline: true });
+
     doc.moveDown(2);
-    
-    // Net Salary
     doc.fontSize(16).text('NET SALARY:', leftColumn, doc.y, { underline: true });
-    doc.text(`Rs. ${payroll.netSalary.toFixed(2)}`, rightColumn, doc.y, { align: 'right', underline: true });
-    
-    doc.moveDown(3);
-    
-    // Employer Contributions (Information Only)
-    doc.fontSize(12).text('EMPLOYER CONTRIBUTIONS (Information Only):', leftColumn, doc.y, { underline: true });
-    doc.moveDown(0.5);
-    doc.fontSize(10);
-    doc.text(`EPF Employer Contribution (${payroll.epf.employerPercentage}%): Rs. ${payroll.epf.employerContribution.toFixed(2)}`, leftColumn);
-    doc.text(`ETF Contribution (${payroll.etf.percentage}%): Rs. ${payroll.etf.employerContribution.toFixed(2)}`, leftColumn);
-    
+    doc.text(`Rs. ${Number(payroll.net_salary || 0).toFixed(2)}`, rightColumn, doc.y, { align: 'right', underline: true });
+
     doc.moveDown(2);
-    
-    // Attendance Summary
     doc.fontSize(12).text('ATTENDANCE SUMMARY:', leftColumn, doc.y, { underline: true });
     doc.moveDown(0.5);
     doc.fontSize(10);
-    doc.text(`Working Days: ${payroll.workingDays}`, leftColumn);
-    doc.text(`Present Days: ${payroll.presentDays}`, leftColumn);
-    doc.text(`Absent Days: ${payroll.absentDays}`, leftColumn);
-    doc.text(`Leave Days: ${payroll.leaveDays}`, leftColumn);
-    doc.text(`Regular Hours: ${payroll.regularHours}`, rightColumn);
-    doc.text(`Overtime Hours: ${payroll.overtimeHours}`, rightColumn);
-    
-    doc.moveDown(3);
-    
-    // Footer
-    doc.fontSize(8).text('This is a computer-generated document and does not require a signature.', leftColumn, doc.y, { align: 'center' });
-    doc.text(`Generated by TimePay - Prasanga Shopping Center on ${moment().format('DD/MM/YYYY HH:mm')}`, leftColumn, doc.y, { align: 'center' });
-    
+    doc.text(`Present Days: ${payroll.present_days}`, leftColumn);
+    doc.text(`On Leave: ${payroll.leave_days}`, leftColumn);
+    doc.text(`Absent Days: ${payroll.absent_days}`, leftColumn);
+    doc.text(`Regular Hours: ${payroll.regular_hours}`, rightColumn);
+    doc.text(`Overtime Hours: ${payroll.overtime_hours}`, rightColumn);
+
     doc.end();
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };
 
 exports.getPayrollStats = async (req, res) => {
   try {
     const { year, month, branchId } = req.query;
-    
-    let matchQuery = {};
-    if (year) matchQuery.year = parseInt(year);
-    if (month) matchQuery.month = parseInt(month);
-    if (branchId) matchQuery.branch = branchId;
 
-    const stats = await Payroll.aggregate([
-      { $match: matchQuery },
-      {
-        $group: {
-          _id: null,
-          totalPayrolls: { $sum: 1 },
-          totalGrossSalary: { $sum: '$grossSalary' },
-          totalNetSalary: { $sum: '$netSalary' },
-          totalEPFEmployee: { $sum: '$epf.employeeContribution' },
-          totalEPFEmployer: { $sum: '$epf.employerContribution' },
-          totalETF: { $sum: '$etf.employerContribution' },
-          totalOvertimeHours: { $sum: '$overtimeHours' },
-          totalOvertimeAmount: { $sum: '$overtime.amount' },
-          paidCount: {
-            $sum: { $cond: [{ $eq: ['$paymentStatus', 'paid'] }, 1, 0] }
-          },
-          pendingCount: {
-            $sum: { $cond: [{ $eq: ['$paymentStatus', 'pending'] }, 1, 0] }
-          }
-        }
-      }
-    ]);
+    let filters = {};
+    if (year) filters.year = parseInt(year, 10);
+    if (month) filters.month = parseInt(month, 10);
+    if (branchId) filters.branch_id = branchId;
 
-    res.json({
-      success: true,
-      data: stats[0] || {
-        totalPayrolls: 0,
-        totalGrossSalary: 0,
-        totalNetSalary: 0,
-        totalEPFEmployee: 0,
-        totalEPFEmployer: 0,
-        totalETF: 0,
-        totalOvertimeHours: 0,
-        totalOvertimeAmount: 0,
-        paidCount: 0,
-        pendingCount: 0
-      }
-    });
+    const payrolls = await Payroll.findAll(filters);
+
+    const stats = {
+      totalPayrolls: payrolls.length,
+      totalGrossSalary: payrolls.reduce((sum, p) => sum + Number(p.gross_salary || 0), 0),
+      totalNetSalary: payrolls.reduce((sum, p) => sum + Number(p.net_salary || 0), 0),
+      totalEPFEmployee: payrolls.reduce((sum, p) => sum + Number(p.epf_employee_contribution || 0), 0),
+      totalEPFEmployer: payrolls.reduce((sum, p) => sum + Number(p.epf_employer_contribution || 0), 0),
+      totalETF: payrolls.reduce((sum, p) => sum + Number(p.etf_employer_contribution || 0), 0)
+    };
+
+    res.json({ success: true, data: stats });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ success: false, error: error.message });
   }
 };

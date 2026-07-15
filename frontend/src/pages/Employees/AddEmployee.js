@@ -250,7 +250,7 @@ const AddEmployee = () => {
                 >
                   <option value="">Select Branch</option>
                   {branches?.data?.map(branch => (
-                    <option key={branch._id} value={branch._id}>
+                    <option key={branch.id} value={branch.id}>
                       {branch.name}
                     </option>
                   ))}

@@ -7,8 +7,8 @@ const storage = multer.diskStorage({
     
     if (file.fieldname === 'profilePic') {
       uploadPath += 'profiles/';
-    } else if (file.fieldname === 'document') {
-      uploadPath += 'documents/';
+    } else if (file.fieldname === 'document' || file.fieldname === 'leaveDocument') {
+      uploadPath += file.fieldname === 'leaveDocument' ? 'leaves/' : 'documents/';
     } else {
       uploadPath += 'others/';
     }

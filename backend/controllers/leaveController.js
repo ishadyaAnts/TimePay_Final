@@ -1,662 +1,452 @@
 const Leave = require('../models/Leave');
+const LeaveDocument = require('../models/LeaveDocument');
 const Employee = require('../models/Employee');
-const LeaveConfiguration = require('../models/LeaveConfiguration');
+const User = require('../models/User');
 const Notification = require('../models/Notification');
+const formatLeave = require('../utils/formatLeave');
+const { syncLeaveHistory, markAttendanceForApprovedLeave } = require('../utils/leaveHelpers');
 const moment = require('moment');
 
-exports.applyLeave = async (req, res) => {
-  try {
-    const employee = await Employee.findOne({ user: req.user._id }).populate('employmentInfo.branch');
-    if (!employee) {
-      return res.status(404).json({ error: 'Employee not found' });
+const MANAGER_ROLES = ['admin', 'hr_manager', 'branch_manager'];
+const BALANCE_FIELDS = {
+  annual: 'leave_balance_annual',
+  sick: 'leave_balance_sick',
+  casual: 'leave_balance_casual',
+  personal: 'leave_balance_personal',
+  maternity: 'leave_balance_maternity',
+  paternity: 'leave_balance_paternity',
+  unpaid: 'leave_balance_unpaid'
+};
+
+const getLeaveDays = (leave) => (leave.is_half_day ? 0.5 : Leave.calculateBusinessDays(leave));
+
+const parseLeaveFilters = (query) => {
+  const filters = {};
+  if (query.status) filters.status = query.status;
+  if (query.leaveType) filters.leave_type = query.leaveType;
+  if (query.startDate && query.endDate) {
+    filters.start_date = query.startDate;
+    filters.end_date = query.endDate;
+  }
+  return filters;
+};
+
+const formatLeaves = async (leaves, employeeMap = {}) => {
+  const formatted = [];
+  for (const leave of leaves) {
+    if (!leave.employee && employeeMap[leave.employee_id]) {
+      leave.employee = employeeMap[leave.employee_id];
     }
+    formatted.push(await formatLeave(leave));
+  }
+  return formatted;
+};
 
-    const { 
-      leaveType, 
-      startDate, 
-      endDate, 
-      reason, 
-      isHalfDay = false, 
-      halfDayPeriod, 
-      priority = 'medium',
-      coveringEmployee,
-      documents = []
-    } = req.body;
+const validateLeaveRequest = async (employee, leaveType, startDate, endDate, reason) => {
+  if (!employee) return 'Employee not found';
+  if (!leaveType || !startDate || !endDate || !reason?.trim()) {
+    return 'Leave type, dates, and reason are required';
+  }
 
-    // Check leave configuration
-    const leaveConfig = await LeaveConfiguration.findOne({ 
-      type: leaveType, 
-      isActive: true,
-      $or: [
-        { applicablePositions: 'all' },
-        { applicablePositions: employee.employmentInfo.position }
-      ],
-      $or: [
-        { applicableEmploymentTypes: 'all' },
-        { applicableEmploymentTypes: employee.employmentInfo.employmentType }
-      ]
-    });
+  const start = moment(startDate);
+  const end = moment(endDate);
+  if (!start.isValid() || !end.isValid() || start.isAfter(end)) {
+    return 'Invalid date range';
+  }
 
-    if (!leaveConfig) {
-      return res.status(400).json({ 
-        error: `Leave type ${leaveType} is not applicable for your position/employment type` 
-      });
+  const existing = await Leave.findAll({ employee_id: employee.id, status: 'pending' });
+  const approved = await Leave.findAll({ employee_id: employee.id, status: 'approved' });
+  const overlaps = [...existing, ...approved].some((leave) => {
+    const leaveStart = moment(leave.start_date);
+    const leaveEnd = moment(leave.end_date);
+    return !start.isAfter(leaveEnd, 'day') && !end.isBefore(leaveStart, 'day');
+  });
+  if (overlaps) return 'Employee already has a leave request for overlapping dates';
+
+  const balanceField = BALANCE_FIELDS[leaveType];
+  if (balanceField && leaveType !== 'unpaid') {
+    const days = getLeaveDays({ start_date: startDate, end_date: endDate, is_half_day: false });
+    const balance = Number(employee[balanceField] || 0);
+    if (days > balance) {
+      return `Insufficient ${leaveType} leave balance (${balance} days remaining)`;
     }
+  }
 
-    // Validate dates
-    const start = moment(startDate);
-    const end = moment(endDate);
-    const today = moment();
+  return null;
+};
 
-    if (start.isAfter(end)) {
-      return res.status(400).json({ error: 'Start date cannot be after end date' });
+const checkApprovalPermission = async (leave, user) => {
+  if (!MANAGER_ROLES.includes(user.role)) {
+    return 'You are not allowed to process leave requests';
+  }
+  if (leave.created_by) {
+    const creator = await User.findById(leave.created_by);
+    if (creator?.role === 'hr_manager' && user.role !== 'admin') {
+      return 'Only admin can approve leave requests created by HR';
     }
-
-    // Check minimum notice period
-    if (start.diff(today, 'days') < leaveConfig.minimumNoticeDays) {
-      return res.status(400).json({ 
-        error: `Minimum ${leaveConfig.minimumNoticeDays} days notice required for ${leaveType} leave` 
-      });
+  }
+  if (user.role === 'branch_manager') {
+    const managerEmployee = (await Employee.findAll({ user_id: user.userId }))[0];
+    const requestEmployee = await Employee.findById(leave.employee_id);
+    if (managerEmployee && requestEmployee && managerEmployee.branch_id !== requestEmployee.branch_id) {
+      return 'You can only process leave requests for your branch';
     }
+  }
+  return null;
+};
 
-    // Check if backdating is allowed
-    if (start.isBefore(today) && !leaveConfig.allowBackdating) {
-      return res.status(400).json({ error: 'Backdating not allowed for this leave type' });
-    }
+const notifyEmployee = async (employeeId, type, title, message, leaveId) => {
+  await Notification.create({
+    recipient_id: employeeId,
+    type,
+    title,
+    message,
+    related_model: 'Leave',
+    related_id: leaveId
+  });
+};
 
-    if (start.isBefore(today) && leaveConfig.allowBackdating) {
-      const daysDiff = today.diff(start, 'days');
-      if (daysDiff > leaveConfig.maxBackdatingDays) {
-        return res.status(400).json({ 
-          error: `Cannot backdate more than ${leaveConfig.maxBackdatingDays} days` 
-        });
-      }
-    }
-
-    // Calculate leave days
-    const leave = new Leave({
-      employee: employee._id,
-      leaveType,
-      startDate: start.toDate(),
-      endDate: end.toDate(),
-      reason,
-      isHalfDay,
-      halfDayPeriod,
-      priority,
-      coveringEmployee,
-      documents
-    });
-
-    const leaveDays = isHalfDay ? 0.5 : leave.calculateBusinessDays();
-
-    // Check leave balance
-    const currentYear = today.year();
-    const approvedLeaves = await Leave.find({
-      employee: employee._id,
-      leaveType,
-      status: 'approved',
-      startDate: {
-        $gte: new Date(currentYear, 0, 1),
-        $lte: new Date(currentYear, 11, 31)
-      }
-    });
-
-    const leavesTaken = approvedLeaves.reduce((sum, l) => sum + (l.isHalfDay ? 0.5 : l.calculateBusinessDays()), 0);
-    const availableLeave = (employee.leaveBalance[leaveType] || 0) - leavesTaken;
-
-    if (leaveDays > availableLeave) {
-      return res.status(400).json({ 
-        error: `Insufficient leave balance. Available: ${availableLeave} days, Requested: ${leaveDays} days` 
-      });
-    }
-
-    // Check maximum consecutive days
-    if (leaveConfig.maxConsecutiveDays && leaveDays > leaveConfig.maxConsecutiveDays) {
-      return res.status(400).json({ 
-        error: `Maximum ${leaveConfig.maxConsecutiveDays} consecutive days allowed for ${leaveType} leave` 
-      });
-    }
-
-    await leave.save();
-
-    // Send notifications
-    const managers = await Employee.find({
-      $or: [
-        { 'employmentInfo.branch': employee.employmentInfo.branch._id, 'employmentInfo.position': { $in: ['manager', 'supervisor'] } },
-        { user: { $ne: null } }
-      ]
-    }).populate('user');
-
-    const approvers = managers.filter(m => 
-      m.user && ['admin', 'owner', 'hr_manager', 'branch_manager', 'supervisor'].includes(m.user.role)
-    );
-
-    for (const approver of approvers) {
-      await new Notification({
-        recipient: approver.user._id,
+const notifyAdmins = async (title, message, leaveId) => {
+  const admins = await User.findAll({ role: 'admin', is_active: true });
+  for (const admin of admins) {
+    const adminEmployee = (await Employee.findAll({ user_id: admin.id }))[0];
+    if (adminEmployee) {
+      await Notification.create({
+        recipient_id: adminEmployee.id,
         type: 'leave_request',
-        title: 'New Leave Request',
-        message: `${employee.personalInfo.firstName} ${employee.personalInfo.lastName} has applied for ${leaveType} leave from ${start.format('DD/MM/YYYY')} to ${end.format('DD/MM/YYYY')}`,
-        relatedTo: {
-          model: 'Leave',
-          id: leave._id
+        title,
+        message,
+        related_model: 'Leave',
+        related_id: leaveId
+      });
+    }
+  }
+};
+
+const deductLeaveBalance = async (employeeId, leaveType, days) => {
+  const field = BALANCE_FIELDS[leaveType];
+  if (!field || leaveType === 'unpaid') return;
+  const employee = await Employee.findById(employeeId);
+  if (!employee) return;
+  const current = Number(employee[field] || 0);
+  await Employee.update(employeeId, { [field]: Math.max(0, current - days) });
+};
+
+exports.applyOnBehalf = async (req, res) => {
+  try {
+    const employeeId = parseInt(req.body.employeeId, 10);
+    const { leaveType, startDate, endDate, reason } = req.body;
+
+    if (!employeeId) {
+      return res.status(400).json({ error: 'Employee is required' });
+    }
+
+    const employee = await Employee.findById(employeeId);
+
+    const validationError = await validateLeaveRequest(employee, leaveType, startDate, endDate, reason);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+
+    if (leaveType === 'sick' && !req.file) {
+      return res.status(400).json({ error: 'Medical document is required for sick leave' });
+    }
+
+    if (req.user.role === 'branch_manager') {
+      const managerEmployee = (await Employee.findAll({ user_id: req.user.userId }))[0];
+      if (managerEmployee && employee.branch_id !== managerEmployee.branch_id) {
+        return res.status(403).json({ error: 'You can only create leave for employees in your branch' });
+      }
+    }
+
+    const leave = await Leave.create({
+      employee_id: employee.id,
+      leave_type: leaveType,
+      start_date: moment(startDate).format('YYYY-MM-DD'),
+      end_date: moment(endDate).format('YYYY-MM-DD'),
+      reason: reason.trim(),
+      status: 'pending',
+      created_by: req.user.userId
+    });
+
+    if (req.file) {
+      await LeaveDocument.create({
+        leave_id: leave.id,
+        name: req.file.originalname,
+        url: `/uploads/leaves/${req.file.filename}`
+      });
+    }
+
+    await syncLeaveHistory(leave);
+
+    const message = `Leave request for ${employee.first_name} ${employee.last_name} (${leaveType}) is pending approval`;
+    if (req.user.role === 'hr_manager') {
+      await notifyAdmins('New Leave Request (HR Entry)', message, leave.id);
+    } else {
+      const hrUsers = await User.findAll({ role: 'hr_manager', is_active: true });
+      for (const hr of hrUsers) {
+        const hrEmployee = (await Employee.findAll({ user_id: hr.id }))[0];
+        if (hrEmployee) {
+          await Notification.create({
+            recipient_id: hrEmployee.id,
+            type: 'leave_request',
+            title: 'New Leave Request',
+            message,
+            related_model: 'Leave',
+            related_id: leave.id
+          });
         }
-      }).save();
+      }
     }
 
     res.status(201).json({
       success: true,
-      data: leave,
-      message: 'Leave application submitted successfully'
+      data: await formatLeave(leave),
+      message: 'Leave request created and pending approval'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.getMyLeaves = async (req, res) => {
   try {
-    const employee = await Employee.findOne({ user: req.user._id });
+    const employees = await Employee.findAll({ user_id: req.user.userId });
+    const employee = employees[0];
     if (!employee) {
-      return res.status(404).json({ error: 'Employee not found' });
+      return res.json({ success: true, data: [] });
     }
 
-    const { status, year } = req.query;
-    let query = { employee: employee._id };
-
-    if (status) {
-      query.status = status;
-    }
-
-    if (year) {
-      query.startDate = {
-        $gte: new Date(year, 0, 1),
-        $lte: new Date(year, 11, 31)
-      };
-    }
-
-    const leaves = await Leave.find(query)
-      .populate('approvedBy rejectedBy', 'email')
-      .populate('coveringEmployee', 'personalInfo.firstName personalInfo.lastName')
-      .sort({ createdAt: -1 });
-
-    res.json({
-      success: true,
-      data: leaves
-    });
+    const leaves = await Leave.findAll({ employee_id: employee.id, ...parseLeaveFilters(req.query) });
+    res.json({ success: true, data: await formatLeaves(leaves) });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
-  }
-};
-
-exports.getLeaveBalance = async (req, res) => {
-  try {
-    const employee = await Employee.findOne({ user: req.user._id });
-    if (!employee) {
-      return res.status(404).json({ error: 'Employee not found' });
-    }
-
-    const currentYear = new Date().getFullYear();
-    
-    const approvedLeaves = await Leave.find({
-      employee: employee._id,
-      status: 'approved',
-      startDate: {
-        $gte: new Date(currentYear, 0, 1),
-        $lte: new Date(currentYear, 11, 31)
-      }
-    });
-
-    const leavesTaken = {
-      annual: 0,
-      sick: 0,
-      casual: 0,
-      personal: 0,
-      maternity: 0,
-      paternity: 0,
-      unpaid: 0
-    };
-
-    approvedLeaves.forEach(leave => {
-      const days = leave.isHalfDay ? 0.5 : leave.calculateBusinessDays();
-      if (leavesTaken.hasOwnProperty(leave.leaveType)) {
-        leavesTaken[leave.leaveType] += days;
-      }
-    });
-
-    const balance = {};
-    Object.keys(employee.leaveBalance.toObject()).forEach(key => {
-      if (key !== '_id') {
-        balance[key] = Math.max(0, (employee.leaveBalance[key] || 0) - (leavesTaken[key] || 0));
-      }
-    });
-
-    res.json({
-      success: true,
-      data: {
-        balance,
-        taken: leavesTaken,
-        total: employee.leaveBalance
-      }
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.getAllLeaves = async (req, res) => {
   try {
-    const { status, employeeId, department, branchId, leaveType, startDate, endDate } = req.query;
-    
-    let query = {};
-    
-    if (status) query.status = status;
-    if (employeeId) query.employee = employeeId;
-    if (leaveType) query.leaveType = leaveType;
-
-    if (startDate && endDate) {
-      query.startDate = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate)
-      };
+    const leaves = await Leave.findAll(parseLeaveFilters(req.query));
+    const employeeMap = {};
+    for (const leave of leaves) {
+      if (leave.employee_id && !employeeMap[leave.employee_id]) {
+        employeeMap[leave.employee_id] = await Employee.findById(leave.employee_id);
+      }
     }
 
-    const leaves = await Leave.find(query)
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .populate('approvedBy rejectedBy', 'email')
-      .populate('coveringEmployee', 'personalInfo.firstName personalInfo.lastName')
-      .sort({ createdAt: -1 });
-
-    let filteredLeaves = leaves;
-    
-    if (department) {
-      filteredLeaves = leaves.filter(l => 
-        l.employee?.employmentInfo?.department === department
-      );
+    let filtered = leaves;
+    if (req.user.role === 'branch_manager') {
+      const managerEmployee = (await Employee.findAll({ user_id: req.user.userId }))[0];
+      if (managerEmployee) {
+        filtered = leaves.filter((l) => employeeMap[l.employee_id]?.branch_id === managerEmployee.branch_id);
+      }
     }
 
-    if (branchId) {
-      filteredLeaves = filteredLeaves.filter(l => 
-        l.employee?.employmentInfo?.branch?.toString() === branchId
-      );
-    }
-
-    res.json({
-      success: true,
-      data: filteredLeaves
-    });
+    res.json({ success: true, data: await formatLeaves(filtered, employeeMap) });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.getPendingLeaves = async (req, res) => {
   try {
-    const { branchId, department } = req.query;
-    
-    let query = { status: 'pending' };
-
-    const leaves = await Leave.find(query)
-      .populate('employee', 'personalInfo employmentInfo employeeId')
-      .populate('coveringEmployee', 'personalInfo.firstName personalInfo.lastName')
-      .sort({ priority: 1, createdAt: 1 }); // Sort by priority then date
-
-    let filteredLeaves = leaves;
-    
-    if (department) {
-      filteredLeaves = leaves.filter(l => 
-        l.employee?.employmentInfo?.department === department
-      );
+    const leaves = await Leave.findAll({ status: 'pending' });
+    const employeeMap = {};
+    for (const leave of leaves) {
+      if (leave.employee_id && !employeeMap[leave.employee_id]) {
+        employeeMap[leave.employee_id] = await Employee.findById(leave.employee_id);
+      }
     }
 
-    if (branchId) {
-      filteredLeaves = filteredLeaves.filter(l => 
-        l.employee?.employmentInfo?.branch?.toString() === branchId
-      );
+    let filtered = leaves;
+    if (req.user.role === 'branch_manager') {
+      const managerEmployee = (await Employee.findAll({ user_id: req.user.userId }))[0];
+      if (managerEmployee) {
+        filtered = leaves.filter((l) => employeeMap[l.employee_id]?.branch_id === managerEmployee.branch_id);
+      }
     }
 
-    res.json({
-      success: true,
-      data: filteredLeaves
-    });
+    if (req.user.role !== 'admin') {
+      const withoutHrEntries = [];
+      for (const leave of filtered) {
+        if (leave.created_by) {
+          const creator = await User.findById(leave.created_by);
+          if (creator?.role === 'hr_manager') continue;
+        }
+        withoutHrEntries.push(leave);
+      }
+      filtered = withoutHrEntries;
+    }
+
+    res.json({ success: true, data: await formatLeaves(filtered, employeeMap) });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.approveLeave = async (req, res) => {
   try {
-    const leave = await Leave.findById(req.params.id)
-      .populate('employee', 'personalInfo user');
+    const leave = await Leave.findById(req.params.id);
+    if (!leave) return res.status(404).json({ error: 'Leave request not found' });
+    if (leave.status !== 'pending') return res.status(400).json({ error: 'Leave request already processed' });
 
-    if (!leave) {
-      return res.status(404).json({ error: 'Leave request not found' });
+    const permissionError = await checkApprovalPermission(leave, req.user);
+    if (permissionError) return res.status(403).json({ error: permissionError });
+
+    const days = getLeaveDays(leave);
+    await Leave.approve(req.params.id, req.user.userId, req.body.comments || '');
+    await deductLeaveBalance(leave.employee_id, leave.leave_type, days);
+
+    const approvedLeave = await Leave.findById(req.params.id);
+    const employee = await Employee.findById(leave.employee_id);
+
+    await syncLeaveHistory(approvedLeave, req.user.userId);
+    if (employee) {
+      await markAttendanceForApprovedLeave(approvedLeave, employee);
     }
 
-    if (leave.status !== 'pending') {
-      return res.status(400).json({ error: 'Leave request already processed' });
+    if (employee) {
+      await notifyEmployee(
+        employee.id,
+        'leave_approved',
+        'Leave Request Approved',
+        `Your ${leave.leave_type} leave from ${moment(leave.start_date).format('DD/MM/YYYY')} to ${moment(leave.end_date).format('DD/MM/YYYY')} has been approved`,
+        leave.id
+      );
     }
-
-    leave.status = 'approved';
-    leave.approvedBy = req.user._id;
-    leave.approvalDate = new Date();
-    leave.approvalComments = req.body.comments;
-    
-    await leave.save();
-
-    // Add to employee leave history
-    const employee = await Employee.findById(leave.employee._id);
-    employee.leaveHistory.push({
-      type: leave.leaveType,
-      startDate: leave.startDate,
-      endDate: leave.endDate,
-      days: leave.isHalfDay ? 0.5 : leave.calculateBusinessDays(),
-      status: 'approved',
-      approvedBy: req.user._id,
-      reason: leave.reason,
-      date: new Date()
-    });
-    await employee.save();
-
-    await new Notification({
-      recipient: leave.employee.user,
-      type: 'leave_approved',
-      title: 'Leave Request Approved',
-      message: `Your ${leave.leaveType} leave request from ${moment(leave.startDate).format('DD/MM/YYYY')} to ${moment(leave.endDate).format('DD/MM/YYYY')} has been approved`,
-      relatedTo: {
-        model: 'Leave',
-        id: leave._id
-      }
-    }).save();
 
     res.json({
       success: true,
-      data: leave,
+      data: await formatLeave(await Leave.findById(req.params.id)),
       message: 'Leave approved successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.rejectLeave = async (req, res) => {
   try {
-    const leave = await Leave.findById(req.params.id)
-      .populate('employee', 'personalInfo user');
+    const reason = req.body.reason?.trim();
+    if (!reason) return res.status(400).json({ error: 'Rejection reason is required' });
 
-    if (!leave) {
-      return res.status(404).json({ error: 'Leave request not found' });
+    const leave = await Leave.findById(req.params.id);
+    if (!leave) return res.status(404).json({ error: 'Leave request not found' });
+    if (leave.status !== 'pending') return res.status(400).json({ error: 'Leave request already processed' });
+
+    const permissionError = await checkApprovalPermission(leave, req.user);
+    if (permissionError) return res.status(403).json({ error: permissionError });
+
+    await Leave.reject(req.params.id, req.user.userId, reason);
+
+    const rejectedLeave = await Leave.findById(req.params.id);
+    await syncLeaveHistory(rejectedLeave, req.user.userId);
+
+    const employee = await Employee.findById(leave.employee_id);
+    if (employee) {
+      await notifyEmployee(
+        employee.id,
+        'leave_rejected',
+        'Leave Request Rejected',
+        `Your ${leave.leave_type} leave request was rejected. Reason: ${reason}`,
+        leave.id
+      );
     }
-
-    if (leave.status !== 'pending') {
-      return res.status(400).json({ error: 'Leave request already processed' });
-    }
-
-    leave.status = 'rejected';
-    leave.rejectedBy = req.user._id;
-    leave.rejectionDate = new Date();
-    leave.rejectionReason = req.body.reason || req.body.comments;
-    
-    await leave.save();
-
-    // Add to employee leave history
-    const employee = await Employee.findById(leave.employee._id);
-    employee.leaveHistory.push({
-      type: leave.leaveType,
-      startDate: leave.startDate,
-      endDate: leave.endDate,
-      days: leave.isHalfDay ? 0.5 : leave.calculateBusinessDays(),
-      status: 'rejected',
-      approvedBy: req.user._id,
-      reason: leave.reason,
-      date: new Date()
-    });
-    await employee.save();
-
-    await new Notification({
-      recipient: leave.employee.user,
-      type: 'leave_rejected',
-      title: 'Leave Request Rejected',
-      message: `Your ${leave.leaveType} leave request from ${moment(leave.startDate).format('DD/MM/YYYY')} to ${moment(leave.endDate).format('DD/MM/YYYY')} has been rejected. Reason: ${leave.rejectionReason}`,
-      relatedTo: {
-        model: 'Leave',
-        id: leave._id
-      }
-    }).save();
 
     res.json({
       success: true,
-      data: leave,
+      data: await formatLeave(await Leave.findById(req.params.id)),
       message: 'Leave rejected successfully'
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Keep config/stats endpoints - simplified stubs for unused apply/cancel
+exports.applyLeave = async (req, res) => {
+  res.status(403).json({ error: 'Employees cannot apply for leave directly. Please contact HR or your manager.' });
+};
+
+exports.getLeaveBalance = async (req, res) => {
+  try {
+    const employees = await Employee.findAll({ user_id: req.user.userId });
+    const employee = employees[0];
+    if (!employee) return res.json({ success: true, data: {} });
+
+    res.json({
+      success: true,
+      data: {
+        annual: employee.leave_balance_annual,
+        sick: employee.leave_balance_sick,
+        casual: employee.leave_balance_casual,
+        personal: employee.leave_balance_personal
+      }
     });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.cancelLeave = async (req, res) => {
-  try {
-    const employee = await Employee.findOne({ user: req.user._id });
-    
-    const leave = await Leave.findOne({
-      _id: req.params.id,
-      employee: employee._id
-    });
-
-    if (!leave) {
-      return res.status(404).json({ error: 'Leave request not found' });
-    }
-
-    if (leave.status === 'cancelled') {
-      return res.status(400).json({ error: 'Leave request already cancelled' });
-    }
-
-    if (leave.status === 'approved' && moment(leave.startDate).isBefore(moment())) {
-      return res.status(400).json({ error: 'Cannot cancel leave that has already started' });
-    }
-
-    leave.status = 'cancelled';
-    await leave.save();
-
-    res.json({
-      success: true,
-      data: leave,
-      message: 'Leave cancelled successfully'
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
-  }
+  res.status(403).json({ error: 'Please contact HR to cancel a leave request' });
 };
 
 exports.getEmployeeLeaves = async (req, res) => {
   try {
-    const { year } = req.query;
-    let query = { employee: req.params.employeeId };
-
-    if (year) {
-      query.startDate = {
-        $gte: new Date(year, 0, 1),
-        $lte: new Date(year, 11, 31)
-      };
-    }
-
-    const leaves = await Leave.find(query)
-      .populate('approvedBy rejectedBy', 'email')
-      .populate('coveringEmployee', 'personalInfo.firstName personalInfo.lastName')
-      .sort({ createdAt: -1 });
-
-    res.json({
-      success: true,
-      data: leaves
+    const leaves = await Leave.findAll({
+      employee_id: req.params.employeeId,
+      ...parseLeaveFilters(req.query)
     });
+    res.json({ success: true, data: await formatLeaves(leaves) });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
+const LeaveConfiguration = require('../models/LeaveConfiguration');
+
 exports.getLeaveConfigurations = async (req, res) => {
   try {
-    const configurations = await LeaveConfiguration.find({ isActive: true })
-      .sort({ name: 1 });
-
-    res.json({
-      success: true,
-      data: configurations
-    });
+    const configurations = await LeaveConfiguration.getActiveConfigurations();
+    res.json({ success: true, data: configurations });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.createLeaveConfiguration = async (req, res) => {
   try {
-    const configuration = new LeaveConfiguration(req.body);
-    await configuration.save();
-
-    res.status(201).json({
-      success: true,
-      data: configuration,
-      message: 'Leave configuration created successfully'
-    });
+    const configuration = await LeaveConfiguration.create(req.body);
+    res.status(201).json({ success: true, data: configuration });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.updateLeaveConfiguration = async (req, res) => {
   try {
-    const configuration = await LeaveConfiguration.findByIdAndUpdate(
-      req.params.id,
-      req.body,
-      { new: true, runValidators: true }
-    );
-
-    if (!configuration) {
-      return res.status(404).json({ error: 'Leave configuration not found' });
-    }
-
-    res.json({
-      success: true,
-      data: configuration,
-      message: 'Leave configuration updated successfully'
-    });
+    const configuration = await LeaveConfiguration.update(req.params.id, req.body);
+    if (!configuration) return res.status(404).json({ error: 'Leave configuration not found' });
+    res.json({ success: true, data: configuration });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };
 
 exports.getLeaveStats = async (req, res) => {
   try {
-    const { year, month, branchId, department } = req.query;
-    
-    let matchQuery = {};
-    
-    if (year) {
-      if (month) {
-        const start = moment().year(year).month(month - 1).startOf('month');
-        const end = moment().year(year).month(month - 1).endOf('month');
-        matchQuery.startDate = {
-          $gte: start.toDate(),
-          $lte: end.toDate()
-        };
-      } else {
-        matchQuery.startDate = {
-          $gte: new Date(year, 0, 1),
-          $lte: new Date(year, 11, 31)
-        };
-      }
-    }
-
-    const leaves = await Leave.find(matchQuery)
-      .populate('employee', 'employmentInfo');
-
-    let filteredLeaves = leaves;
-    
-    if (department) {
-      filteredLeaves = leaves.filter(l => 
-        l.employee?.employmentInfo?.department === department
-      );
-    }
-
-    if (branchId) {
-      filteredLeaves = filteredLeaves.filter(l => 
-        l.employee?.employmentInfo?.branch?.toString() === branchId
-      );
-    }
-
-    const stats = {
-      totalRequests: filteredLeaves.length,
-      pending: filteredLeaves.filter(l => l.status === 'pending').length,
-      approved: filteredLeaves.filter(l => l.status === 'approved').length,
-      rejected: filteredLeaves.filter(l => l.status === 'rejected').length,
-      cancelled: filteredLeaves.filter(l => l.status === 'cancelled').length,
-      byType: {}
-    };
-
-    // Group by leave type
-    filteredLeaves.forEach(leave => {
-      const type = leave.leaveType;
-      if (!stats.byType[type]) {
-        stats.byType[type] = {
-          total: 0,
-          pending: 0,
-          approved: 0,
-          rejected: 0,
-          totalDays: 0
-        };
-      }
-      stats.byType[type].total++;
-      stats.byType[type][leave.status]++;
-      
-      if (leave.status === 'approved') {
-        stats.byType[type].totalDays += leave.isHalfDay ? 0.5 : leave.calculateBusinessDays();
-      }
-    });
-
+    const leaves = await Leave.findAll();
     res.json({
       success: true,
-      data: stats
+      data: {
+        totalRequests: leaves.length,
+        pending: leaves.filter((l) => l.status === 'pending').length,
+        approved: leaves.filter((l) => l.status === 'approved').length,
+        rejected: leaves.filter((l) => l.status === 'rejected').length
+      }
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   }
 };

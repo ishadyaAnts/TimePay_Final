@@ -136,7 +136,7 @@ const Employees = () => {
                 </thead>
                 <tbody>
                   {employees?.data?.map((employee) => (
-                    <tr key={employee._id}>
+                    <tr key={employee.id}>
                       <td>
                         <div className="flex items-center">
                           <div className="w-10 h-10 bg-primary-100 rounded-full flex items-center justify-center mr-3">
@@ -167,19 +167,19 @@ const Employees = () => {
                       <td>
                         <div className="flex space-x-2">
                           <button 
-                            onClick={() => navigate(`/employees/${employee._id}`)}
+                            onClick={() => navigate(`/employees/${employee.id}`)}
                             className="p-1 hover:bg-gray-100 rounded"
                             title="View">
                             <Eye size={16} className="text-gray-600" />
                           </button>
                           <button 
-                            onClick={() => navigate(`/employees/${employee._id}?edit=true`)}
+                            onClick={() => navigate(`/employees/${employee.id}?edit=true`)}
                             className="p-1 hover:bg-gray-100 rounded"
                             title="Edit">
                             <Edit size={16} className="text-blue-600" />
                           </button>
                           <button 
-                            onClick={() => handleDelete(employee._id)}
+                            onClick={() => handleDelete(employee.id)}
                             className="p-1 hover:bg-gray-100 rounded"
                             title="Delete">
                             <Trash2 size={16} className="text-red-600" />

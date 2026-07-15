@@ -100,7 +100,7 @@ const Header = ({ onMenuClick }) => {
 
   const handleNotificationClick = (notification) => {
     if (!notification.isRead) {
-      markAsReadMutation.mutate(notification._id);
+      markAsReadMutation.mutate(notification.id);
     }
   };
 
@@ -211,7 +211,7 @@ const Header = ({ onMenuClick }) => {
                   {notifications?.data?.notifications?.length > 0 ? (
                     notifications.data.notifications.map((notification) => (
                       <div
-                        key={notification._id}
+                        key={notification.id}
                         className={`p-4 border-b border-gray-100 hover:bg-gray-50 cursor-pointer transition-colors ${
                           !notification.isRead ? 'bg-blue-50' : ''
                         }`}
@@ -239,7 +239,7 @@ const Header = ({ onMenuClick }) => {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  markAsReadMutation.mutate(notification._id);
+                                  markAsReadMutation.mutate(notification.id);
                                 }}
                                 className="p-1 hover:bg-gray-200 rounded"
                                 title="Mark as read"
@@ -250,7 +250,7 @@ const Header = ({ onMenuClick }) => {
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                deleteNotificationMutation.mutate(notification._id);
+                                deleteNotificationMutation.mutate(notification.id);
                               }}
                               className="p-1 hover:bg-gray-200 rounded"
                               title="Delete"
@@ -309,7 +309,7 @@ const Header = ({ onMenuClick }) => {
                 
                 <button 
                   onClick={() => {
-                    navigate(`/employees/${user?.employee?._id}`);
+                    navigate(`/employees/${user?.employee?.id}`);
                     setShowUserMenu(false);
                   }}
                   className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 flex items-center">

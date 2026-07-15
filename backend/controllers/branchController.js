@@ -3,8 +3,7 @@ const Employee = require('../models/Employee');
 
 exports.createBranch = async (req, res) => {
   try {
-    const branch = new Branch(req.body);
-    await branch.save();
+    const branch = await Branch.create(req.body);
     
     res.status(201).json({
       success: true,
@@ -12,7 +11,7 @@ exports.createBranch = async (req, res) => {
       message: 'Branch created successfully'
     });
   } catch (error) {
-    if (error.code === 11000) {
+    if (error.code === 'ER_DUP_ENTRY') {
       return res.status(400).json({
         success: false,
         error: 'Branch code already exists'
@@ -27,9 +26,22 @@ exports.createBranch = async (req, res) => {
 
 exports.getAllBranches = async (req, res) => {
   try {
-    const branches = await Branch.find()
-      .populate('manager', 'personalInfo.firstName personalInfo.lastName employmentInfo.position')
-      .sort({ name: 1 });
+    const branches = await Branch.findAll();
+    
+    // Populate manager data
+    for (const branch of branches) {
+      if (branch.manager_id) {
+        const manager = await Employee.findById(branch.manager_id);
+        if (manager) {
+          branch.manager = {
+            personalInfo: { firstName: manager.first_name, lastName: manager.last_name },
+            employmentInfo: { position: manager.position }
+          };
+        }
+      }
+    }
+    
+    branches.sort((a, b) => a.name.localeCompare(b.name));
     
     res.json({
       success: true,
@@ -45,14 +57,24 @@ exports.getAllBranches = async (req, res) => {
 
 exports.getBranchById = async (req, res) => {
   try {
-    const branch = await Branch.findById(req.params.id)
-      .populate('manager', 'personalInfo employmentInfo');
+    const branch = await Branch.findById(req.params.id);
     
     if (!branch) {
       return res.status(404).json({
         success: false,
         error: 'Branch not found'
       });
+    }
+    
+    // Populate manager data
+    if (branch.manager_id) {
+      const manager = await Employee.findById(branch.manager_id);
+      if (manager) {
+        branch.manager = {
+          personalInfo: { firstName: manager.first_name, lastName: manager.last_name },
+          employmentInfo: { position: manager.position }
+        };
+      }
     }
     
     res.json({
@@ -69,17 +91,23 @@ exports.getBranchById = async (req, res) => {
 
 exports.updateBranch = async (req, res) => {
   try {
-    const branch = await Branch.findByIdAndUpdate(
-      req.params.id,
-      req.body,
-      { new: true, runValidators: true }
-    ).populate('manager', 'personalInfo.firstName personalInfo.lastName');
+    const branch = await Branch.update(req.params.id, req.body);
     
     if (!branch) {
       return res.status(404).json({
         success: false,
         error: 'Branch not found'
       });
+    }
+    
+    // Populate manager data
+    if (branch.manager_id) {
+      const manager = await Employee.findById(branch.manager_id);
+      if (manager) {
+        branch.manager = {
+          personalInfo: { firstName: manager.first_name, lastName: manager.last_name }
+        };
+      }
     }
     
     res.json({
@@ -97,7 +125,7 @@ exports.updateBranch = async (req, res) => {
 
 exports.deleteBranch = async (req, res) => {
   try {
-    const employeeCount = await Employee.countDocuments({ 'employmentInfo.branch': req.params.id });
+    const employeeCount = await Employee.count({ branch_id: req.params.id });
     
     if (employeeCount > 0) {
       return res.status(400).json({
@@ -106,9 +134,9 @@ exports.deleteBranch = async (req, res) => {
       });
     }
     
-    const branch = await Branch.findByIdAndDelete(req.params.id);
+    const deleted = await Branch.delete(req.params.id);
     
-    if (!branch) {
+    if (!deleted) {
       return res.status(404).json({
         success: false,
         error: 'Branch not found'
@@ -129,10 +157,16 @@ exports.deleteBranch = async (req, res) => {
 
 exports.getBranchEmployees = async (req, res) => {
   try {
-    const employees = await Employee.find({ 'employmentInfo.branch': req.params.id })
-      .populate('user', 'email role isActive')
-      .select('employeeId personalInfo employmentInfo')
-      .sort({ 'personalInfo.firstName': 1 });
+    const employees = await Employee.findAll({ branch_id: req.params.id });
+    
+    // Populate user data
+    for (const employee of employees) {
+      if (employee.user_id) {
+        employee.user = await Employee.findById(employee.user_id);
+      }
+    }
+    
+    employees.sort((a, b) => a.first_name.localeCompare(b.first_name));
     
     res.json({
       success: true,
@@ -148,16 +182,28 @@ exports.getBranchEmployees = async (req, res) => {
 
 exports.getBranchStats = async (req, res) => {
   try {
-    const totalEmployees = await Employee.countDocuments({ 'employmentInfo.branch': req.params.id });
-    const activeEmployees = await Employee.countDocuments({ 
-      'employmentInfo.branch': req.params.id,
-      'employmentInfo.status': 'active'
+    const totalEmployees = await Employee.count({ branch_id: req.params.id });
+    const activeEmployees = await Employee.count({ 
+      branch_id: req.params.id,
+      status: 'active'
     });
     
-    const employeesByPosition = await Employee.aggregate([
-      { $match: { 'employmentInfo.branch': req.params.id } },
-      { $group: { _id: '$employmentInfo.position', count: { $sum: 1 } } }
-    ]);
+    const employees = await Employee.findAll({ branch_id: req.params.id });
+    const employeesByPosition = {};
+    
+    employees.forEach(emp => {
+      const position = emp.position;
+      if (!employeesByPosition[position]) {
+        employeesByPosition[position] = 0;
+      }
+      employeesByPosition[position]++;
+    });
+    
+    // Convert to array format
+    const positionArray = Object.keys(employeesByPosition).map(position => ({
+      _id: position,
+      count: employeesByPosition[position]
+    }));
     
     res.json({
       success: true,
@@ -165,7 +211,7 @@ exports.getBranchStats = async (req, res) => {
         totalEmployees,
         activeEmployees,
         inactiveEmployees: totalEmployees - activeEmployees,
-        employeesByPosition
+        employeesByPosition: positionArray
       }
     });
   } catch (error) {

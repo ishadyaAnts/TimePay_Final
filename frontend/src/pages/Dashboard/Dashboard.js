@@ -16,8 +16,12 @@ import {
 } from 'lucide-react';
 import moment from 'moment';
 
+// Staff with linked employee records who view their own attendance/leave data
+const PERSONAL_DASHBOARD_ROLES = ['employee', 'accountant', 'supervisor'];
+
 const Dashboard = () => {
   const { user } = useAuth();
+  const isPersonalDashboard = PERSONAL_DASHBOARD_ROLES.includes(user?.role);
 
   const { data: employeeSummary, isLoading: loadingEmployees } = useQuery(
     'employeeSummary',
@@ -46,19 +50,19 @@ const Dashboard = () => {
       startDate: moment().startOf('month').format('YYYY-MM-DD'),
       endDate: moment().endOf('month').format('YYYY-MM-DD')
     }),
-    { enabled: user?.role === 'employee' }
+    { enabled: isPersonalDashboard }
   );
 
   const { data: myLeaves } = useQuery(
     'myLeaves',
     leaveAPI.getMyLeaves,
-    { enabled: user?.role === 'employee' }
+    { enabled: isPersonalDashboard }
   );
 
   const { data: leaveBalance } = useQuery(
     'leaveBalance',
     leaveAPI.getBalance,
-    { enabled: user?.role === 'employee' }
+    { enabled: isPersonalDashboard }
   );
 
   const renderAdminDashboard = () => (
@@ -151,11 +155,15 @@ const Dashboard = () => {
   );
 
   const renderEmployeeDashboard = () => {
-    const todayAttendance = myAttendance?.data?.find(a => 
+    const attendanceList = Array.isArray(myAttendance?.data)
+      ? myAttendance.data
+      : (myAttendance?.data?.attendance || []);
+
+    const todayAttendance = attendanceList.find(a =>
       moment(a.date).isSame(moment(), 'day')
     );
 
-    const thisMonthPresent = myAttendance?.data?.filter(a => a.status === 'present').length || 0;
+    const thisMonthPresent = attendanceList.filter(a => a.status === 'present').length || 0;
     const thisMonthTotal = moment().daysInMonth();
     const attendanceRate = ((thisMonthPresent / thisMonthTotal) * 100).toFixed(1);
 
@@ -176,13 +184,13 @@ const Dashboard = () => {
           />
           <StatsCard
             title="Annual Leave Left"
-            value={leaveBalance?.data?.balance?.annual || 0}
+            value={leaveBalance?.data?.annual || 0}
             icon={Calendar}
             color="purple"
           />
           <StatsCard
             title="Sick Leave Left"
-            value={leaveBalance?.data?.balance?.sick || 0}
+            value={leaveBalance?.data?.sick || 0}
             icon={AlertCircle}
             color="orange"
           />
@@ -199,8 +207,8 @@ const Dashboard = () => {
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-gray-600">Clock In</span>
                     <span className="font-medium">
-                      {todayAttendance.clockIn ? 
-                        moment(todayAttendance.clockIn).format('HH:mm') : 
+                      {(todayAttendance.clock_in || todayAttendance.clockIn) ?
+                        moment(todayAttendance.clock_in || todayAttendance.clockIn).format('HH:mm') :
                         'Not clocked in'
                       }
                     </span>
@@ -208,8 +216,8 @@ const Dashboard = () => {
                   <div className="flex justify-between items-center">
                     <span className="text-sm text-gray-600">Clock Out</span>
                     <span className="font-medium">
-                      {todayAttendance.clockOut ? 
-                        moment(todayAttendance.clockOut).format('HH:mm') : 
+                      {(todayAttendance.clock_out || todayAttendance.clockOut) ?
+                        moment(todayAttendance.clock_out || todayAttendance.clockOut).format('HH:mm') :
                         'Not clocked out'
                       }
                     </span>
@@ -272,7 +280,7 @@ const Dashboard = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
           <p className="text-gray-600">
-            {user?.role === 'employee' ? 'Your personal overview' : 'Organization overview'}
+            {isPersonalDashboard ? 'Your personal overview' : 'Organization overview'}
           </p>
         </div>
         <div className="text-right">
@@ -285,7 +293,7 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {user?.role === 'employee' ? renderEmployeeDashboard() : renderAdminDashboard()}
+      {isPersonalDashboard ? renderEmployeeDashboard() : renderAdminDashboard()}
     </div>
   );
 };

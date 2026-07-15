@@ -27,7 +27,8 @@ export const AuthProvider = ({ children }) => {
   const loadUser = async () => {
     try {
       const response = await authAPI.getMe();
-      setUser(response.data);
+      const userData = response.data || response;
+      setUser(userData);
     } catch (error) {
       localStorage.removeItem('token');
       console.error('Failed to load user:', error);
@@ -39,6 +40,8 @@ export const AuthProvider = ({ children }) => {
   const login = async (email, password) => {
     try {
       const response = await authAPI.login({ email, password });
+      // /auth/login returns { token, user } — no success wrapper
+      // so the interceptor returns a raw axios response object
       const { token, user } = response.data;
       
       localStorage.setItem('token', token);

@@ -4,7 +4,7 @@ const roleController = require('../controllers/roleController');
 const { auth, authorize } = require('../middleware/auth');
 
 router.use(auth);
-router.use(authorize('admin'));
+router.use(authorize('admin', 'owner'));
 
 router.get('/users', roleController.getAllUsers);
 router.post('/users', roleController.createUser);

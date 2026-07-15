@@ -4,7 +4,7 @@ const { auth, authorize } = require('../middleware/auth');
 const branchController = require('../controllers/branchController');
 
 // Create branch (Admin/Owner only)
-router.post('/', auth, branchController.createBranch);
+router.post('/', auth, authorize('admin', 'owner'), branchController.createBranch);
 
 // Get all branches
 router.get('/', auth, branchController.getAllBranches);
@@ -13,10 +13,10 @@ router.get('/', auth, branchController.getAllBranches);
 router.get('/:id', auth, branchController.getBranchById);
 
 // Update branch (Admin/Owner only)
-router.put('/:id', auth, branchController.updateBranch);
+router.put('/:id', auth, authorize('admin', 'owner'), branchController.updateBranch);
 
 // Delete branch (Admin/Owner only)
-router.delete('/:id', auth, branchController.deleteBranch);
+router.delete('/:id', auth, authorize('admin', 'owner'), branchController.deleteBranch);
 
 // Get branch employees
 router.get('/:id/employees', auth, branchController.getBranchEmployees);

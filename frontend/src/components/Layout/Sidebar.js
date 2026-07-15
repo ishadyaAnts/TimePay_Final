@@ -41,7 +41,7 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
       name: 'Leaves',
       href: '/leaves',
       icon: Calendar,
-      roles: ['admin', 'owner', 'hr_manager', 'branch_manager', 'supervisor', 'employee']
+      roles: ['admin', 'owner', 'accountant', 'hr_manager', 'branch_manager', 'supervisor', 'employee']
     },
     {
       name: 'Payroll',

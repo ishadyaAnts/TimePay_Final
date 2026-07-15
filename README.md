@@ -6,7 +6,7 @@ A comprehensive Payroll solution built with the MERN stack (MongoDB, Express.js,
 
 ### Core Modules
 - **Employee Management** - Add, edit, view, and manage employee profiles
-- **Attendance & Leave Management** - Track attendance, apply for leaves, approve/reject requests
+- **Attendance & Leave Management** - Track attendance, HR-assisted leave requests, approve/reject with balance sync
 - **Payroll & Compensation** - Generate payslips, manage salaries, bonuses, and deductions
 - **Reports & Analytics** - Comprehensive reporting with charts and export functionality
 - **Notifications & Alerts** - Real-time notifications for important HR events
@@ -88,7 +88,7 @@ npm install
 
 Create a `.env` file in the frontend directory:
 ```env
-REACT_APP_API_URL=http://localhost:5000/api
+REACT_APP_API_URL=http://localhost:5001/api
 ```
 
 ### 4. Database Setup
@@ -149,7 +149,7 @@ For testing purposes, you can create these demo accounts:
 ### Employee
 - View personal profile
 - Clock in/out
-- Apply for leaves
+- View own leave history (requests created by HR/managers)
 - View payslips
 - Personal notifications
 
@@ -174,12 +174,20 @@ For testing purposes, you can create these demo accounts:
 - `GET /api/attendance/my-attendance` - Get my attendance
 - `GET /api/attendance/all` - Get all attendance
 
-### Leaves
-- `POST /api/leaves/apply` - Apply for leave
-- `GET /api/leaves/my-leaves` - Get my leaves
-- `GET /api/leaves/all` - Get all leaves
-- `PUT /api/leaves/:id/approve` - Approve leave
-- `PUT /api/leaves/:id/reject` - Reject leave
+### Leaves (HR-assisted flow)
+- `POST /api/leaves/apply-on-behalf` - HR/manager creates leave for an employee (multipart; sick leave requires `leaveDocument`)
+- `GET /api/leaves/my-leaves` - View own leave history
+- `GET /api/leaves/employee/:employeeId` - View a specific employee's leave history (managers)
+- `GET /api/leaves/all` - List all leave requests (managers; supports `status`, `leaveType`, `startDate`, `endDate` filters)
+- `GET /api/leaves/pending` - Pending approvals (managers)
+- `PUT /api/leaves/:id/approve` - Approve leave (syncs attendance as `on-leave` and `employee_leave_history`)
+- `PUT /api/leaves/:id/reject` - Reject leave (rejection reason required)
+- `GET /api/leaves/balance` - Get current user's leave balance
+- `POST /api/leaves/apply` - Disabled (employees cannot self-apply; contact HR)
+
+**Notes:**
+- Approved leave automatically marks weekday attendance records as `on-leave`.
+- Leave records are stored in `leaves`; `employee_leave_history` is kept in sync for reporting.
 
 ### Payroll
 - `POST /api/payroll/generate` - Generate payroll

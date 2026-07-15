@@ -1,173 +1,206 @@
-const mongoose = require('mongoose');
 const User = require('../models/User');
 const Employee = require('../models/Employee');
+const Branch = require('../models/Branch');
+const LeaveConfiguration = require('../models/LeaveConfiguration');
+const SalaryConfiguration = require('../models/SalaryConfiguration');
 require('dotenv').config();
+
+const MASTER_USERS = [
+  {
+    email: 'admin@timepay.com',
+    password: 'admin123',
+    role: 'admin',
+    employee: {
+      employee_id: 'EMP00001',
+      first_name: 'System',
+      last_name: 'Administrator',
+      position: 'admin',
+      department: 'Administration',
+      base_salary: 100000
+    }
+  },
+  {
+    email: 'owner@timepay.com',
+    password: 'owner123',
+    role: 'owner',
+    employee: {
+      employee_id: 'EMP00002',
+      first_name: 'Business',
+      last_name: 'Owner',
+      position: 'manager',
+      department: 'Executive',
+      base_salary: 150000
+    }
+  },
+  {
+    email: 'accountant@timepay.com',
+    password: 'acc123',
+    role: 'accountant',
+    employee: {
+      employee_id: 'EMP00003',
+      first_name: 'Finance',
+      last_name: 'Accountant',
+      position: 'accountant',
+      department: 'Finance',
+      base_salary: 90000
+    }
+  },
+  {
+    email: 'hrmanager@timepay.com',
+    password: 'hr123',
+    role: 'hr_manager',
+    employee: {
+      employee_id: 'EMP00004',
+      first_name: 'HR',
+      last_name: 'Manager',
+      position: 'manager',
+      department: 'Human Resources',
+      base_salary: 80000
+    }
+  },
+  {
+    email: 'branch@timepay.com',
+    password: 'branch123',
+    role: 'branch_manager',
+    employee: {
+      employee_id: 'EMP00005',
+      first_name: 'Branch',
+      last_name: 'Manager',
+      position: 'manager',
+      department: 'Operations',
+      base_salary: 75000
+    }
+  },
+  {
+    email: 'supervisor@timepay.com',
+    password: 'super123',
+    role: 'supervisor',
+    employee: {
+      employee_id: 'EMP00006',
+      first_name: 'Team',
+      last_name: 'Supervisor',
+      position: 'supervisor',
+      department: 'Operations',
+      base_salary: 60000
+    }
+  },
+  {
+    email: 'employee@timepay.com',
+    password: 'emp123',
+    role: 'employee',
+    employee: {
+      employee_id: 'EMP00007',
+      first_name: 'John',
+      last_name: 'Doe',
+      position: 'other',
+      department: 'General',
+      base_salary: 50000
+    }
+  }
+];
+
+const LEAVE_CONFIGS = [
+  { name: 'Annual Leave', type: 'annual', max_days_per_year: 21, max_consecutive_days: 14 },
+  { name: 'Sick Leave', type: 'sick', max_days_per_year: 10, max_consecutive_days: 5 },
+  { name: 'Casual Leave', type: 'casual', max_days_per_year: 7, max_consecutive_days: 3 },
+  { name: 'Personal Leave', type: 'personal', max_days_per_year: 5, max_consecutive_days: 2 }
+];
+
+const SALARY_CONFIGS = [
+  { name: 'Admin Salary Band', position: 'admin', level: 'senior', base_salary_min: 80000, base_salary_max: 120000 },
+  { name: 'Manager Salary Band', position: 'manager', level: 'manager', base_salary_min: 60000, base_salary_max: 100000 },
+  { name: 'Employee Salary Band', position: 'other', level: 'junior', base_salary_min: 30000, base_salary_max: 60000 }
+];
 
 const createDefaultUsers = async () => {
   try {
-    // Check if we're already connected
-    if (mongoose.connection.readyState !== 1) {
-      await mongoose.connect(process.env.MONGODB_URI);
+    let defaultBranch = await Branch.findByCode('HQ');
+    if (!defaultBranch) {
+      defaultBranch = await Branch.create({
+        name: 'Head Office',
+        code: 'HQ',
+        address_city: 'Colombo',
+        address_country: 'Sri Lanka',
+        is_active: true
+      });
+      console.log('Default branch created:', defaultBranch.name);
     }
-    console.log('Connected to MongoDB');
 
-    // Check if users already exist
-    const existingUsers = await User.countDocuments();
-    if (existingUsers > 0) {
-      console.log('Users already exist. Skipping default user creation.');
-      return;
+    const joiningDate = new Date().toISOString().split('T')[0];
+
+    for (const masterUser of MASTER_USERS) {
+      let user = await User.findByEmail(masterUser.email);
+      let employee = await Employee.findByEmployeeId(masterUser.employee.employee_id);
+
+      if (!employee) {
+        employee = await Employee.create({
+          ...masterUser.employee,
+          phone: '+94112345678',
+          branch_id: defaultBranch.id,
+          joining_date: joiningDate,
+          employment_type: 'full-time',
+          status: 'active',
+          currency: 'LKR',
+          pay_frequency: 'monthly'
+        });
+        console.log('Employee created:', employee.employee_id);
+      }
+
+      if (!user) {
+        user = await User.create({
+          email: masterUser.email,
+          password: masterUser.password,
+          role: masterUser.role,
+          employee_id: employee.id
+        });
+        console.log('User created:', user.email);
+      } else {
+        await User.update(user.id, {
+          password: masterUser.password,
+          role: masterUser.role,
+          employee_id: employee.id,
+          is_active: true
+        });
+        console.log('User updated:', user.email);
+      }
+
+      await Employee.update(employee.id, { user_id: user.id });
     }
 
-    // Create Admin User
-    const adminEmployee = new Employee({
-      employeeId: 'EMP00001',
-      personalInfo: {
-        firstName: 'System',
-        lastName: 'Administrator',
-        dateOfBirth: new Date('1990-01-01'),
-        gender: 'male',
-        address: {
-          street: '123 Admin Street',
-          city: 'Admin City',
-          state: 'Admin State',
-          country: 'Admin Country',
-          zipCode: '12345'
-        },
-        phone: '+1234567890'
-      },
-      employmentInfo: {
-        position: 'System Administrator',
-        department: 'IT',
-        joiningDate: new Date(),
-        employmentType: 'full-time',
-        status: 'active'
-      },
-      compensation: {
-        baseSalary: 100000,
-        currency: 'LKR',
-        payFrequency: 'monthly'
+    const existingLeaveConfigs = await LeaveConfiguration.findAll();
+    if (existingLeaveConfigs.length === 0) {
+      for (const config of LEAVE_CONFIGS) {
+        await LeaveConfiguration.create(config);
       }
-    });
-    await adminEmployee.save();
+      console.log('Leave configurations seeded');
+    }
 
-    const adminUser = new User({
-      email: 'admin@hrms.com',
-      password: 'admin123',
-      role: 'admin',
-      employee: adminEmployee._id,
-      isActive: true
-    });
-    await adminUser.save();
-
-    adminEmployee.user = adminUser._id;
-    await adminEmployee.save();
-
-    // Create HR Manager User
-    const hrEmployee = new Employee({
-      employeeId: 'EMP00002',
-      personalInfo: {
-        firstName: 'HR',
-        lastName: 'Manager',
-        dateOfBirth: new Date('1985-05-15'),
-        gender: 'female',
-        address: {
-          street: '456 HR Street',
-          city: 'HR City',
-          state: 'HR State',
-          country: 'HR Country',
-          zipCode: '54321'
-        },
-        phone: '+1987654321'
-      },
-      employmentInfo: {
-        position: 'HR Manager',
-        department: 'Human Resources',
-        joiningDate: new Date(),
-        employmentType: 'full-time',
-        status: 'active'
-      },
-      compensation: {
-        baseSalary: 80000,
-        currency: 'LKR',
-        payFrequency: 'monthly'
+    const existingSalaryConfigs = await SalaryConfiguration.findAll();
+    if (existingSalaryConfigs.length === 0) {
+      for (const config of SALARY_CONFIGS) {
+        await SalaryConfiguration.create(config);
       }
-    });
-    await hrEmployee.save();
+      console.log('Salary configurations seeded');
+    }
 
-    const hrUser = new User({
-      email: 'hr@hrms.com',
-      password: 'hr123',
-      role: 'hr_manager',
-      employee: hrEmployee._id,
-      isActive: true
-    });
-    await hrUser.save();
-
-    hrEmployee.user = hrUser._id;
-    await hrEmployee.save();
-
-    // Create Employee User
-    const employee = new Employee({
-      employeeId: 'EMP00003',
-      personalInfo: {
-        firstName: 'John',
-        lastName: 'Doe',
-        dateOfBirth: new Date('1992-03-20'),
-        gender: 'male',
-        address: {
-          street: '789 Employee Street',
-          city: 'Employee City',
-          state: 'Employee State',
-          country: 'Employee Country',
-          zipCode: '67890'
-        },
-        phone: '+1122334455'
-      },
-      employmentInfo: {
-        position: 'Software Developer',
-        department: 'Engineering',
-        joiningDate: new Date(),
-        employmentType: 'full-time',
-        status: 'active'
-      },
-      compensation: {
-        baseSalary: 70000,
-        currency: 'LKR',
-        payFrequency: 'monthly'
-      }
-    });
-    await employee.save();
-
-    const empUser = new User({
-      email: 'employee@hrms.com',
-      password: 'emp123',
-      role: 'employee',
-      employee: employee._id,
-      isActive: true
-    });
-    await empUser.save();
-
-    employee.user = empUser._id;
-    await employee.save();
-
-    console.log('✅ Default users created successfully!');
-    console.log('Admin: admin@hrms.com / admin123');
-    console.log('HR Manager: hr@hrms.com / hr123');
-    console.log('Employee: employee@hrms.com / emp123');
-
+    console.log('\n✅ Master data ready!');
+    console.log('  Admin:          admin@timepay.com       / admin123');
+    console.log('  Owner:          owner@timepay.com       / owner123');
+    console.log('  Accountant:     accountant@timepay.com  / acc123');
+    console.log('  HR Manager:     hrmanager@timepay.com   / hr123');
+    console.log('  Branch Manager: branch@timepay.com      / branch123');
+    console.log('  Supervisor:     supervisor@timepay.com  / super123');
+    console.log('  Employee:       employee@timepay.com    / emp123');
   } catch (error) {
-    console.error('Error creating default users:', error);
-  } finally {
-    // Only close if we opened the connection
-    if (mongoose.connection.readyState === 1 && require.main === module) {
-      await mongoose.connection.close();
-    }
+    console.error('Error seeding master data:', error);
+    throw error;
   }
 };
 
-// Run if called directly
 if (require.main === module) {
-  createDefaultUsers();
+  createDefaultUsers()
+    .then(() => process.exit(0))
+    .catch(() => process.exit(1));
 }
 
 module.exports = createDefaultUsers;

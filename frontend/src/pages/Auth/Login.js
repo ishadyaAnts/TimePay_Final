@@ -117,9 +117,9 @@ const Login = () => {
           <div className="mt-8 p-4 bg-gray-50 rounded-lg">
             <h3 className="text-sm font-medium text-gray-900 mb-2">Demo Credentials:</h3>
             <div className="text-xs text-gray-600 space-y-1">
-              <p><strong>Admin:</strong> admin@prasanga.com / admin123</p>
-              <p><strong>Accountant:</strong> accountant@prasanga.com / account123</p>
-              <p><strong>Employee:</strong> employee@prasanga.com / emp123</p>
+              <p><strong>Admin:</strong> admin@timepay.com / admin123</p>
+              <p><strong>HR Manager:</strong> hrmanager@timepay.com / hr123</p>
+              <p><strong>Employee:</strong> employee@timepay.com / emp123</p>
             </div>
           </div>
         </div>

@@ -8,6 +8,7 @@ router.use(auth);
 
 router.get('/', authorize('admin', 'hr_manager'), employeeController.getAllEmployees);
 router.get('/profile', employeeController.getMyProfile);
+router.put('/profile', employeeController.updateMyProfile);
 router.get('/:id', employeeController.getEmployee);
 router.post('/', authorize('admin', 'hr_manager'), employeeController.createEmployee);
 router.put('/:id', authorize('admin', 'hr_manager'), employeeController.updateEmployee);

@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001/api';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -19,33 +19,29 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => {
-    // Handle new backend response format
+    // Pass through binary responses (PDF downloads) unchanged
+    if (response.config?.responseType === 'blob') {
+      return response;
+    }
     if (response.data && response.data.success !== undefined) {
       return response.data;
     }
     return response;
   },
   (error) => {
-    // Enhanced error handling
     if (!error.response) {
-      // Network error or server is down
       console.error('Network Error:', error.message);
       error.response = {
-        data: {
-          error: 'Unable to connect to server. Please check if the server is running or your internet connection.'
-        }
+        data: { error: 'Unable to connect to server. Please check if the server is running.' }
       };
     } else if (error.response?.status === 401) {
-      localStorage.removeItem('token');
-      window.location.href = '/login';
-    } else if (error.response?.status === 500) {
-      error.response.data = {
-        error: error.response.data?.error || 'Internal server error. Please try again later.'
-      };
-    } else if (error.response?.status === 404) {
-      error.response.data = {
-        error: error.response.data?.error || 'Resource not found.'
-      };
+      const isAuthRequest = error.config?.url?.includes('/auth/login');
+      if (!isAuthRequest) {
+        localStorage.removeItem('token');
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
+      }
     }
     return Promise.reject(error);
   }
@@ -65,14 +61,13 @@ export const employeeAPI = {
   getAll: (params) => api.get('/employees', { params }),
   getById: (id) => api.get(`/employees/${id}`),
   getMyProfile: () => api.get('/employees/profile'),
+  updateProfile: (data) => api.put('/employees/profile', data),
   create: (data) => api.post('/employees', data),
   update: (id, data) => api.put(`/employees/${id}`, data),
   delete: (id) => api.delete(`/employees/${id}`),
   updateStatus: (id, data) => api.put(`/employees/${id}/status`, data),
-  uploadDocument: (id, formData) => 
-    api.post(`/employees/${id}/documents`, formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  uploadDocument: (id, formData) =>
+    api.post(`/employees/${id}/documents`, formData),
   getDocuments: (id) => api.get(`/employees/${id}/documents`),
 };
 
@@ -92,15 +87,26 @@ export const attendanceAPI = {
 };
 
 export const leaveAPI = {
-  apply: (data) => api.post('/leaves/apply', data),
-  getMyLeaves: () => api.get('/leaves/my-leaves'),
+  applyOnBehalf: (data) => {
+    const formData = new FormData();
+    ['employeeId', 'leaveType', 'startDate', 'endDate', 'reason'].forEach((key) => {
+      if (data[key] !== undefined && data[key] !== null) {
+        formData.append(key, data[key]);
+      }
+    });
+    if (data.leaveDocument) {
+      formData.append('leaveDocument', data.leaveDocument);
+    }
+    return api.post('/leaves/apply-on-behalf', formData);
+  },
+  getMyLeaves: (params) => api.get('/leaves/my-leaves', { params }),
   getBalance: () => api.get('/leaves/balance'),
   getAll: (params) => api.get('/leaves/all', { params }),
   getPending: () => api.get('/leaves/pending'),
   approve: (id, data) => api.put(`/leaves/${id}/approve`, data),
   reject: (id, data) => api.put(`/leaves/${id}/reject`, data),
-  cancel: (id) => api.put(`/leaves/${id}/cancel`),
-  getEmployeeLeaves: (employeeId) => api.get(`/leaves/employee/${employeeId}`),
+  getEmployeeLeaves: (employeeId, params) =>
+    api.get(`/leaves/employee/${employeeId}`, { params }),
 };
 
 export const payrollAPI = {

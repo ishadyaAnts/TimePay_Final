@@ -1,14 +1,17 @@
 const express = require('express');
-const mongoose = require('mongoose');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const path = require('path');
+const pool = require('./config/database');
 
 dotenv.config();
 
 const app = express();
 
-app.use(cors());
+app.use(cors({
+  origin: process.env.CLIENT_URL || 'http://localhost:3000',
+  credentials: true
+}));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -44,44 +47,46 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong!' });
 });
 
-mongoose.connect(process.env.MONGODB_URI, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true,
-  serverSelectionTimeoutMS: 5000,
-  socketTimeoutMS: 45000,
-})
-.then(async () => {
-  console.log('MongoDB connected successfully');
-  console.log('Database:', mongoose.connection.db.databaseName);
-  
-  // Create default users if none exist
-  try {
-    const createDefaultUsers = require('./scripts/createDefaultUsers');
-    await createDefaultUsers();
-  } catch (error) {
-    console.log('Default users setup skipped:', error.message);
-  }
-})
-.catch(err => {
-  console.error('MongoDB connection error:', err);
-  console.error('Connection string:', process.env.MONGODB_URI?.replace(/\/\/[^@]+@/, '//***:***@'));
-  process.exit(1);
+// Test MySQL connection and start server
+pool.getConnection()
+  .then(async (connection) => {
+    console.log('MySQL connected successfully');
+    console.log('Database:', process.env.DB_NAME || 'timepay');
+    connection.release();
+    
+    // Create default users if none exist
+    try {
+      const createDefaultUsers = require('./scripts/createDefaultUsers');
+      await createDefaultUsers();
+    } catch (error) {
+      console.log('Default users setup skipped:', error.message);
+    }
+  })
+  .catch(err => {
+    console.error('MySQL connection error:', err);
+    console.error('Connection details:', {
+      host: process.env.DB_HOST || 'localhost',
+      port: process.env.DB_PORT || 3306,
+      user: process.env.DB_USER || 'root',
+      database: process.env.DB_NAME || 'timepay'
+    });
+    process.exit(1);
+  });
+
+// Handle MySQL pool events
+pool.on('acquire', (connection) => {
+  console.log('Connection %d acquired', connection.threadId);
 });
 
-// Handle MongoDB connection events
-mongoose.connection.on('error', (err) => {
-  console.error('MongoDB connection error:', err);
+pool.on('release', (connection) => {
+  console.log('Connection %d released', connection.threadId);
 });
 
-mongoose.connection.on('disconnected', () => {
-  console.warn('MongoDB disconnected. Attempting to reconnect...');
+pool.on('error', (err) => {
+  console.error('MySQL pool error:', err);
 });
 
-mongoose.connection.on('reconnected', () => {
-  console.log('MongoDB reconnected successfully');
-});
-
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 5001;
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });

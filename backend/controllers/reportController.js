@@ -6,46 +6,42 @@ const ExcelJS = require('exceljs');
 
 exports.getEmployeeSummary = async (req, res) => {
   try {
-    const totalEmployees = await Employee.countDocuments();
-    const activeEmployees = await Employee.countDocuments({ 'employmentInfo.status': 'active' });
-    const inactiveEmployees = await Employee.countDocuments({ 'employmentInfo.status': 'inactive' });
-    const onLeaveEmployees = await Employee.countDocuments({ 'employmentInfo.status': 'on-leave' });
+    const totalEmployees = await Employee.count();
+    const activeEmployees = await Employee.count({ status: 'active' });
+    const inactiveEmployees = await Employee.count({ status: 'inactive' });
+    const onLeaveEmployees = await Employee.count({ status: 'on-leave' });
 
-    const departmentWise = await Employee.aggregate([
-      {
-        $group: {
-          _id: '$employmentInfo.department',
-          count: { $sum: 1 }
-        }
-      }
-    ]);
+    const allEmployees = await Employee.findAll();
+    
+    const departmentWise = {};
+    const positionWise = {};
+    const genderDistribution = {};
 
-    const positionWise = await Employee.aggregate([
-      {
-        $group: {
-          _id: '$employmentInfo.position',
-          count: { $sum: 1 }
-        }
+    allEmployees.forEach(emp => {
+      const dept = emp.department;
+      if (dept) {
+        departmentWise[dept] = (departmentWise[dept] || 0) + 1;
       }
-    ]);
 
-    const genderDistribution = await Employee.aggregate([
-      {
-        $group: {
-          _id: '$personalInfo.gender',
-          count: { $sum: 1 }
-        }
+      const position = emp.position;
+      if (position) {
+        positionWise[position] = (positionWise[position] || 0) + 1;
       }
-    ]);
+
+      const gender = emp.gender;
+      if (gender) {
+        genderDistribution[gender] = (genderDistribution[gender] || 0) + 1;
+      }
+    });
 
     res.json({
       totalEmployees,
       activeEmployees,
       inactiveEmployees,
       onLeaveEmployees,
-      departmentWise,
-      positionWise,
-      genderDistribution
+      departmentWise: Object.keys(departmentWise).map(key => ({ _id: key, count: departmentWise[key] })),
+      positionWise: Object.keys(positionWise).map(key => ({ _id: key, count: positionWise[key] })),
+      genderDistribution: Object.keys(genderDistribution).map(key => ({ _id: key, count: genderDistribution[key] }))
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -56,12 +52,20 @@ exports.getAttendanceSummary = async (req, res) => {
   try {
     const { month, year } = req.query;
     
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0);
+    const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    const endDate = new Date(year, month, 0).toISOString().split('T')[0];
 
-    const attendance = await Attendance.find({
-      date: { $gte: startDate, $lte: endDate }
-    }).populate('employee', 'personalInfo employmentInfo');
+    const attendance = await Attendance.findAll({
+      start_date: startDate,
+      end_date: endDate
+    });
+
+    // Populate employee data
+    for (const record of attendance) {
+      if (record.employee_id) {
+        record.employee = await Employee.findById(record.employee_id);
+      }
+    }
 
     const summary = {
       totalPresent: 0,
@@ -73,10 +77,11 @@ exports.getAttendanceSummary = async (req, res) => {
     };
 
     attendance.forEach(record => {
-      summary[`total${record.status.charAt(0).toUpperCase() + record.status.slice(1).replace(/-/g, '')}`]++;
-      summary.totalOvertime += record.overtime || 0;
+      const statusKey = record.status.charAt(0).toUpperCase() + record.status.slice(1).replace(/-/g, '');
+      summary[`total${statusKey}`]++;
+      summary.totalOvertime += record.overtime_hours || 0;
 
-      const dept = record.employee?.employmentInfo?.department;
+      const dept = record.employee?.department;
       if (dept) {
         if (!summary.departmentWise[dept]) {
           summary.departmentWise[dept] = {
@@ -86,7 +91,8 @@ exports.getAttendanceSummary = async (req, res) => {
             onLeave: 0
           };
         }
-        summary.departmentWise[dept][record.status.replace(/-/g, '')]++;
+        const statusKey2 = record.status.replace(/-/g, '');
+        summary.departmentWise[dept][statusKey2]++;
       }
     });
 
@@ -100,12 +106,20 @@ exports.getLeaveSummary = async (req, res) => {
   try {
     const { year } = req.query;
     
-    const startDate = new Date(year, 0, 1);
-    const endDate = new Date(year, 11, 31);
+    const startDate = `${year}-01-01`;
+    const endDate = `${year}-12-31`;
 
-    const leaves = await Leave.find({
-      startDate: { $gte: startDate, $lte: endDate }
-    }).populate('employee', 'personalInfo employmentInfo');
+    const leaves = await Leave.findAll({
+      start_date: startDate,
+      end_date: endDate
+    });
+
+    // Populate employee data
+    for (const leave of leaves) {
+      if (leave.employee_id) {
+        leave.employee = await Employee.findById(leave.employee_id);
+      }
+    }
 
     const summary = {
       totalRequests: leaves.length,
@@ -120,12 +134,12 @@ exports.getLeaveSummary = async (req, res) => {
     leaves.forEach(leave => {
       summary[leave.status]++;
       
-      if (!summary.byType[leave.leaveType]) {
-        summary.byType[leave.leaveType] = 0;
+      if (!summary.byType[leave.leave_type]) {
+        summary.byType[leave.leave_type] = 0;
       }
-      summary.byType[leave.leaveType]++;
+      summary.byType[leave.leave_type]++;
 
-      const dept = leave.employee?.employmentInfo?.department;
+      const dept = leave.employee?.department;
       if (dept) {
         if (!summary.byDepartment[dept]) {
           summary.byDepartment[dept] = {
@@ -150,12 +164,18 @@ exports.getPayrollSummary = async (req, res) => {
   try {
     const { month, year } = req.query;
     
-    let query = {};
-    if (month) query.month = parseInt(month);
-    if (year) query.year = parseInt(year);
+    let filters = {};
+    if (month) filters.month = parseInt(month);
+    if (year) filters.year = parseInt(year);
 
-    const payrolls = await Payroll.find(query)
-      .populate('employee', 'personalInfo employmentInfo');
+    const payrolls = await Payroll.findAll(filters);
+
+    // Populate employee data
+    for (const payroll of payrolls) {
+      if (payroll.employee_id) {
+        payroll.employee = await Employee.findById(payroll.employee_id);
+      }
+    }
 
     const summary = {
       totalPayrolls: payrolls.length,
@@ -170,13 +190,13 @@ exports.getPayrollSummary = async (req, res) => {
     };
 
     payrolls.forEach(payroll => {
-      summary.totalAmount += payroll.netSalary;
-      summary.totalTax += payroll.tax;
-      summary.totalBonus += payroll.bonus;
-      summary.totalOvertime += payroll.overtime.amount;
-      summary[payroll.paymentStatus]++;
+      summary.totalAmount += payroll.net_salary || 0;
+      summary.totalTax += payroll.tax || 0;
+      summary.totalBonus += payroll.bonus || 0;
+      summary.totalOvertime += payroll.overtime_amount || 0;
+      summary[payroll.payment_status]++;
 
-      const dept = payroll.employee?.employmentInfo?.department;
+      const dept = payroll.employee?.department;
       if (dept) {
         if (!summary.departmentWise[dept]) {
           summary.departmentWise[dept] = {
@@ -186,7 +206,7 @@ exports.getPayrollSummary = async (req, res) => {
           };
         }
         summary.departmentWise[dept].count++;
-        summary.departmentWise[dept].totalAmount += payroll.netSalary;
+        summary.departmentWise[dept].totalAmount += payroll.net_salary || 0;
       }
     });
 
@@ -203,36 +223,32 @@ exports.getPayrollSummary = async (req, res) => {
 
 exports.getDepartmentWiseReport = async (req, res) => {
   try {
-    const departments = await Employee.distinct('employmentInfo.department');
+    const allEmployees = await Employee.findAll();
+    const departments = [...new Set(allEmployees.map(e => e.department).filter(d => d))];
     
     const report = [];
+    const currentMonth = new Date().getMonth() + 1;
+    const currentYear = new Date().getFullYear();
 
     for (const dept of departments) {
-      const employees = await Employee.find({ 'employmentInfo.department': dept });
-      const employeeIds = employees.map(e => e._id);
+      const employees = allEmployees.filter(e => e.department === dept);
+      const employeeIds = employees.map(e => e.id);
 
-      const currentMonth = new Date().getMonth() + 1;
-      const currentYear = new Date().getFullYear();
-
-      const attendance = await Attendance.find({
-        employee: { $in: employeeIds },
-        date: {
-          $gte: new Date(currentYear, currentMonth - 1, 1),
-          $lte: new Date(currentYear, currentMonth, 0)
-        }
+      const attendance = await Attendance.findAll({
+        employee_id: employeeIds,
+        start_date: `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`,
+        end_date: new Date(currentYear, currentMonth, 0).toISOString().split('T')[0]
       });
 
-      const leaves = await Leave.find({
-        employee: { $in: employeeIds },
+      const leaves = await Leave.findAll({
+        employee_id: employeeIds,
         status: 'approved',
-        startDate: {
-          $gte: new Date(currentYear, 0, 1),
-          $lte: new Date(currentYear, 11, 31)
-        }
+        start_date: `${currentYear}-01-01`,
+        end_date: `${currentYear}-12-31`
       });
 
-      const payrolls = await Payroll.find({
-        employee: { $in: employeeIds },
+      const payrolls = await Payroll.findAll({
+        employee_id: employeeIds,
         month: currentMonth,
         year: currentYear
       });
@@ -240,10 +256,10 @@ exports.getDepartmentWiseReport = async (req, res) => {
       report.push({
         department: dept,
         totalEmployees: employees.length,
-        activeEmployees: employees.filter(e => e.employmentInfo.status === 'active').length,
-        avgAttendance: attendance.filter(a => a.status === 'present').length / employees.length,
+        activeEmployees: employees.filter(e => e.status === 'active').length,
+        avgAttendance: employees.length > 0 ? attendance.filter(a => a.status === 'present').length / employees.length : 0,
         totalLeavesThisYear: leaves.length,
-        totalPayrollCost: payrolls.reduce((sum, p) => sum + p.netSalary, 0)
+        totalPayrollCost: payrolls.reduce((sum, p) => sum + (p.net_salary || 0), 0)
       });
     }
 
@@ -257,40 +273,38 @@ exports.getPerformanceReport = async (req, res) => {
   try {
     const { employeeId, startDate, endDate } = req.query;
     
-    let employeeFilter = {};
-    if (employeeId) employeeFilter._id = employeeId;
+    let filters = {};
+    if (employeeId) filters.id = employeeId;
 
-    const employees = await Employee.find(employeeFilter);
+    const employees = await Employee.findAll(filters);
     
     const report = [];
 
     for (const employee of employees) {
-      const attendanceQuery = { employee: employee._id };
+      let attendanceFilters = { employee_id: employee.id };
       if (startDate && endDate) {
-        attendanceQuery.date = {
-          $gte: new Date(startDate),
-          $lte: new Date(endDate)
-        };
+        attendanceFilters.start_date = startDate;
+        attendanceFilters.end_date = endDate;
       }
 
-      const attendance = await Attendance.find(attendanceQuery);
-      const leaves = await Leave.find({
-        employee: employee._id,
+      const attendance = await Attendance.findAll(attendanceFilters);
+      const leaves = await Leave.findAll({
+        employee_id: employee.id,
         status: 'approved'
       });
 
       const totalDays = attendance.length;
       const presentDays = attendance.filter(a => a.status === 'present').length;
       const attendanceRate = totalDays > 0 ? (presentDays / totalDays) * 100 : 0;
-      const totalOvertime = attendance.reduce((sum, a) => sum + (a.overtime || 0), 0);
+      const totalOvertime = attendance.reduce((sum, a) => sum + (a.overtime_hours || 0), 0);
 
       report.push({
         employee: {
-          id: employee._id,
-          name: `${employee.personalInfo.firstName} ${employee.personalInfo.lastName}`,
-          employeeId: employee.employeeId,
-          department: employee.employmentInfo.department,
-          position: employee.employmentInfo.position
+          id: employee.id,
+          name: `${employee.first_name} ${employee.last_name}`,
+          employeeId: employee.employee_id,
+          department: employee.department,
+          position: employee.position
         },
         attendance: {
           rate: attendanceRate.toFixed(2),
@@ -300,7 +314,7 @@ exports.getPerformanceReport = async (req, res) => {
         },
         leaves: {
           taken: leaves.length,
-          balance: employee.leaveBalance
+          balance: employee.annual_leave || 0
         }
       });
     }
@@ -313,8 +327,7 @@ exports.getPerformanceReport = async (req, res) => {
 
 exports.exportEmployeeReport = async (req, res) => {
   try {
-    const employees = await Employee.find()
-      .populate('user', 'email role');
+    const employees = await Employee.findAll();
 
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Employees');
@@ -333,15 +346,15 @@ exports.exportEmployeeReport = async (req, res) => {
 
     employees.forEach(emp => {
       worksheet.addRow({
-        employeeId: emp.employeeId,
-        firstName: emp.personalInfo.firstName,
-        lastName: emp.personalInfo.lastName,
-        email: emp.user?.email,
-        department: emp.employmentInfo.department,
-        position: emp.employmentInfo.position,
-        joiningDate: emp.employmentInfo.joiningDate,
-        status: emp.employmentInfo.status,
-        salary: emp.compensation.baseSalary
+        employeeId: emp.employee_id,
+        firstName: emp.first_name,
+        lastName: emp.last_name,
+        email: emp.email,
+        department: emp.department,
+        position: emp.position,
+        joiningDate: emp.joining_date,
+        status: emp.status,
+        salary: emp.base_salary
       });
     });
 
@@ -359,12 +372,20 @@ exports.exportAttendanceReport = async (req, res) => {
   try {
     const { month, year } = req.query;
     
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0);
+    const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    const endDate = new Date(year, month, 0).toISOString().split('T')[0];
 
-    const attendance = await Attendance.find({
-      date: { $gte: startDate, $lte: endDate }
-    }).populate('employee', 'personalInfo employeeId employmentInfo');
+    const attendance = await Attendance.findAll({
+      start_date: startDate,
+      end_date: endDate
+    });
+
+    // Populate employee data
+    for (const record of attendance) {
+      if (record.employee_id) {
+        record.employee = await Employee.findById(record.employee_id);
+      }
+    }
 
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Attendance');
@@ -384,14 +405,14 @@ exports.exportAttendanceReport = async (req, res) => {
     attendance.forEach(record => {
       worksheet.addRow({
         date: record.date,
-        employeeId: record.employee?.employeeId,
-        name: `${record.employee?.personalInfo?.firstName} ${record.employee?.personalInfo?.lastName}`,
-        department: record.employee?.employmentInfo?.department,
-        clockIn: record.clockIn,
-        clockOut: record.clockOut,
+        employeeId: record.employee?.employee_id,
+        name: `${record.employee?.first_name} ${record.employee?.last_name}`,
+        department: record.employee?.department,
+        clockIn: record.clock_in,
+        clockOut: record.clock_out,
         status: record.status,
-        totalHours: record.totalHours,
-        overtime: record.overtime
+        totalHours: record.regular_hours,
+        overtime: record.overtime_hours
       });
     });
 
@@ -409,12 +430,18 @@ exports.exportPayrollReport = async (req, res) => {
   try {
     const { month, year } = req.query;
     
-    let query = {};
-    if (month) query.month = parseInt(month);
-    if (year) query.year = parseInt(year);
+    let filters = {};
+    if (month) filters.month = parseInt(month);
+    if (year) filters.year = parseInt(year);
 
-    const payrolls = await Payroll.find(query)
-      .populate('employee', 'personalInfo employeeId employmentInfo');
+    const payrolls = await Payroll.findAll(filters);
+
+    // Populate employee data
+    for (const payroll of payrolls) {
+      if (payroll.employee_id) {
+        payroll.employee = await Employee.findById(payroll.employee_id);
+      }
+    }
 
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Payroll');
@@ -434,21 +461,23 @@ exports.exportPayrollReport = async (req, res) => {
     ];
 
     payrolls.forEach(payroll => {
-      const totalAllowances = payroll.allowances.reduce((sum, a) => sum + a.amount, 0);
-      const totalDeductions = payroll.deductions.reduce((sum, d) => sum + d.amount, 0);
+      const allowances = payroll.allowances ? JSON.parse(payroll.allowances) : [];
+      const deductions = payroll.deductions ? JSON.parse(payroll.deductions) : [];
+      const totalAllowances = allowances.reduce((sum, a) => sum + (a.amount || 0), 0);
+      const totalDeductions = deductions.reduce((sum, d) => sum + (d.amount || 0), 0);
 
       worksheet.addRow({
-        employeeId: payroll.employee?.employeeId,
-        name: `${payroll.employee?.personalInfo?.firstName} ${payroll.employee?.personalInfo?.lastName}`,
-        department: payroll.employee?.employmentInfo?.department,
+        employeeId: payroll.employee?.employee_id,
+        name: `${payroll.employee?.first_name} ${payroll.employee?.last_name}`,
+        department: payroll.employee?.department,
         period: `${payroll.month}/${payroll.year}`,
-        baseSalary: payroll.baseSalary,
+        baseSalary: payroll.base_salary,
         allowances: totalAllowances,
         deductions: totalDeductions,
         bonus: payroll.bonus,
         tax: payroll.tax,
-        netSalary: payroll.netSalary,
-        status: payroll.paymentStatus
+        netSalary: payroll.net_salary,
+        status: payroll.payment_status
       });
     });
 

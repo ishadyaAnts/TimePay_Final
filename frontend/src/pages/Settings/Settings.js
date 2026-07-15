@@ -29,9 +29,20 @@ import {
   FileText
 } from 'lucide-react';
 
+const ROLE_OPTIONS = [
+  { value: 'admin', label: 'Admin' },
+  { value: 'owner', label: 'Owner' },
+  { value: 'accountant', label: 'Accountant' },
+  { value: 'hr_manager', label: 'HR Manager' },
+  { value: 'branch_manager', label: 'Branch Manager' },
+  { value: 'supervisor', label: 'Supervisor' },
+  { value: 'employee', label: 'Employee' }
+];
+
 const Settings = () => {
   const { user, loadUser } = useAuth();
   const queryClient = useQueryClient();
+  const isAdminUser = ['admin', 'owner'].includes(user?.role);
   
   // Profile State
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -67,7 +78,6 @@ const Settings = () => {
 
   // Admin State
   const [showUserModal, setShowUserModal] = useState(false);
-  const [selectedUser, setSelectedUser] = useState(null);
   const [userFormData, setUserFormData] = useState({
     email: '',
     password: '',
@@ -102,20 +112,21 @@ const Settings = () => {
   );
 
   // Fetch all users (admin only)
-  const { data: allUsers, refetch: refetchUsers } = useQuery(
+  const { data: allUsers, refetch: refetchUsers, isLoading: usersLoading } = useQuery(
     'allUsers',
     roleAPI.getAllUsers,
     {
-      enabled: user?.role === 'admin'
+      enabled: isAdminUser
     }
   );
 
   // Update profile mutation
   const updateProfileMutation = useMutation(
-    (data) => employeeAPI.update(employeeProfile?.data?._id, {
+    (data) => employeeAPI.updateProfile({
       personalInfo: {
-        ...employeeProfile?.data?.personalInfo,
-        ...data,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        phone: data.phone,
         address: data.address
       }
     }),
@@ -214,6 +225,10 @@ const Settings = () => {
       onSuccess: () => {
         toast.success('User activated successfully!');
         refetchUsers();
+        queryClient.invalidateQueries('employees');
+      },
+      onError: (error) => {
+        toast.error(error.response?.data?.error || 'Failed to activate user');
       }
     }
   );
@@ -224,6 +239,10 @@ const Settings = () => {
       onSuccess: () => {
         toast.success('User deactivated successfully!');
         refetchUsers();
+        queryClient.invalidateQueries('employees');
+      },
+      onError: (error) => {
+        toast.error(error.response?.data?.error || 'Failed to deactivate user');
       }
     }
   );
@@ -656,7 +675,9 @@ const Settings = () => {
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-gray-600">Status:</span>
-                  <Badge variant="success">Active</Badge>
+                  <Badge variant={user?.isActive !== false ? 'success' : 'danger'}>
+                    {user?.isActive !== false ? 'Active' : 'Inactive'}
+                  </Badge>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-gray-600">Department:</span>
@@ -716,7 +737,7 @@ const Settings = () => {
           </Card>
 
           {/* Admin Actions */}
-          {user?.role === 'admin' && (
+          {isAdminUser && (
             <Card>
               <CardHeader>
                 <h3 className="text-lg font-semibold flex items-center">
@@ -766,7 +787,7 @@ const Settings = () => {
       </div>
 
       {/* User Management Modal (Admin) */}
-      {user?.role === 'admin' && (
+      {isAdminUser && (
         <Modal
           isOpen={showUserModal}
           onRequestClose={() => setShowUserModal(false)}
@@ -812,9 +833,9 @@ const Settings = () => {
                     className="form-input"
                     required
                   >
-                    <option value="employee">Employee</option>
-                    <option value="hr_manager">HR Manager</option>
-                    <option value="admin">Admin</option>
+                    {ROLE_OPTIONS.map((role) => (
+                      <option key={role.value} value={role.value}>{role.label}</option>
+                    ))}
                   </select>
                 </div>
                 <Input
@@ -877,8 +898,16 @@ const Settings = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {allUsers?.data?.map((userData) => (
-                      <tr key={userData._id}>
+                    {usersLoading ? (
+                      <tr>
+                        <td colSpan="6" className="text-center py-4 text-gray-500">Loading users...</td>
+                      </tr>
+                    ) : allUsers?.data?.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" className="text-center py-4 text-gray-500">No users found</td>
+                      </tr>
+                    ) : allUsers?.data?.map((userData) => (
+                      <tr key={userData.id}>
                         <td>
                           {userData.employee?.personalInfo?.firstName} {userData.employee?.personalInfo?.lastName}
                         </td>
@@ -887,18 +916,18 @@ const Settings = () => {
                           <select
                             value={userData.role}
                             onChange={(e) => updateUserRoleMutation.mutate({
-                              userId: userData._id,
+                              userId: userData.id,
                               role: e.target.value
                             })}
                             className="form-input py-1 px-2 text-sm"
-                            disabled={userData._id === user._id}
+                            disabled={userData.id === user?.id}
                           >
-                            <option value="employee">Employee</option>
-                            <option value="hr_manager">HR Manager</option>
-                            <option value="admin">Admin</option>
+                            {ROLE_OPTIONS.map((role) => (
+                              <option key={role.value} value={role.value}>{role.label}</option>
+                            ))}
                           </select>
                         </td>
-                        <td>{userData.employee?.employmentInfo?.department}</td>
+                        <td>{userData.employee?.employmentInfo?.department || 'N/A'}</td>
                         <td>
                           <Badge variant={userData.isActive ? 'success' : 'danger'}>
                             {userData.isActive ? 'Active' : 'Inactive'}
@@ -910,8 +939,8 @@ const Settings = () => {
                               <Button
                                 size="sm"
                                 variant="warning"
-                                onClick={() => deactivateUserMutation.mutate(userData._id)}
-                                disabled={userData._id === user._id}
+                                onClick={() => deactivateUserMutation.mutate(userData.id)}
+                                disabled={userData.id === user?.id}
                               >
                                 Deactivate
                               </Button>
@@ -919,7 +948,7 @@ const Settings = () => {
                               <Button
                                 size="sm"
                                 variant="success"
-                                onClick={() => activateUserMutation.mutate(userData._id)}
+                                onClick={() => activateUserMutation.mutate(userData.id)}
                               >
                                 Activate
                               </Button>
@@ -929,10 +958,10 @@ const Settings = () => {
                               variant="danger"
                               onClick={() => {
                                 if (window.confirm('Are you sure you want to delete this user?')) {
-                                  deleteUserMutation.mutate(userData._id);
+                                  deleteUserMutation.mutate(userData.id);
                                 }
                               }}
-                              disabled={userData._id === user._id}
+                              disabled={userData.id === user?.id}
                             >
                               Delete
                             </Button>
